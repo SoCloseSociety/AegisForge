@@ -192,3 +192,23 @@ class TestDnsFlushCmds:
         _force(monkeypatch, linux=True)
         cmds = pc.dns_flush_cmds()
         assert cmds == [["resolvectl", "flush-caches"]]
+
+
+# -- root_disk_path -------------------------------------------------------
+
+class TestRootDiskPath:
+    def test_mac_measures_the_data_volume(self, monkeypatch):
+        # `/` is the sealed system volume: its percent stayed ~10% on a Mac at 91%.
+        _force(monkeypatch, mac=True, os_name="macOS")
+        monkeypatch.setattr(pc.os.path, "isdir", lambda p: p == "/System/Volumes/Data")
+        assert pc.root_disk_path() == "/System/Volumes/Data"
+
+    def test_mac_without_data_volume_falls_back(self, monkeypatch):
+        _force(monkeypatch, mac=True, os_name="macOS")
+        monkeypatch.setattr(pc.os.path, "isdir", lambda p: False)
+        assert pc.root_disk_path() == "/"
+
+    def test_other_os_is_root(self, monkeypatch):
+        _force(monkeypatch, linux=True, os_name="Linux")
+        assert pc.root_disk_path() == "/"
+        assert psutil.disk_usage(pc.root_disk_path()).total > 0

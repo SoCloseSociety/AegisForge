@@ -30,7 +30,7 @@ from rich.table import Table
 from rich.text import Text
 
 from .config import load_config
-from .platform_compat import IS_MAC, load_average
+from .platform_compat import IS_MAC, load_average, root_disk_path
 from .utils import (
     CATEGORY_EMOJI,
     categorize_process,
@@ -432,7 +432,7 @@ def _build_memory_panel() -> Panel:
 
 
 def _build_disk_panel() -> Panel:
-    disk = psutil.disk_usage("/")
+    disk = psutil.disk_usage(root_disk_path())
     disk_free_gb = disk.free / (1024**3)
     disk_color = "red" if disk_free_gb < 5 else "yellow" if disk_free_gb < 15 else "green"
     r_rate, w_rate = _get_disk_rate()
@@ -571,7 +571,7 @@ def _build_process_panel(max_procs: int = 15) -> Panel:
 
 def _build_alerts_panel(cpu_pct: float) -> Panel:
     mem = psutil.virtual_memory()
-    disk = psutil.disk_usage("/")
+    disk = psutil.disk_usage(root_disk_path())
     disk_free_gb = disk.free / (1024**3)
     temp = _thermal_cache.get("cpu_temp")
 
@@ -684,7 +684,7 @@ def _build_docker_panel() -> Panel:
 def _build_footer(cpu: float) -> Panel:
     now = datetime.now().strftime("%H:%M:%S")
     mem = psutil.virtual_memory()
-    disk = psutil.disk_usage("/")
+    disk = psutil.disk_usage(root_disk_path())
     temp = _thermal_cache.get("cpu_temp")
 
     parts = Text()

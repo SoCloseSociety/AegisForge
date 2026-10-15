@@ -10,7 +10,7 @@ import psutil
 from rich.panel import Panel
 from rich.table import Table
 
-from .platform_compat import IS_MAC, load_average
+from .platform_compat import IS_MAC, load_average, root_disk_path
 from .utils import (
     console,
     dir_size,
@@ -99,7 +99,7 @@ def _run_all_checks() -> list[dict]:
     })
 
     # Disk space
-    disk = psutil.disk_usage("/")
+    disk = psutil.disk_usage(root_disk_path())
     disk_free_gb = disk.free / (1024**3)
     checks.append({
         "name": "Disk Free Space",
@@ -427,7 +427,7 @@ def run_report(full: bool = False, tail: bool = False, save: bool = False):
     console.print(Panel("[bold]Session Report[/]", border_style="cyan"))
     cpu_pct = psutil.cpu_percent(interval=0.5)
     mem = psutil.virtual_memory()
-    disk = psutil.disk_usage("/")
+    disk = psutil.disk_usage(root_disk_path())
 
     table = Table(box=None)
     table.add_column("Metric", style="cyan")

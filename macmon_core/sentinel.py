@@ -40,7 +40,7 @@ from rich.text import Text
 from . import aegis
 from .aegis import AEGIS_THEME, BRAND, C, ENGINE, LEVEL_STYLE, TAGLINE
 from .utils import MACMON_DIR, console
-from .platform_compat import IS_MAC, IS_WINDOWS, OS_NAME, load_average, notify as _os_notify, require_os
+from .platform_compat import IS_MAC, IS_WINDOWS, OS_NAME, load_average, notify as _os_notify, require_os, root_disk_path
 
 REPO_DIR = Path(__file__).resolve().parent.parent
 # venv interpreter path differs on Windows (.venv/Scripts/python.exe)
@@ -559,7 +559,7 @@ def run_sample():
 
     vm = psutil.virtual_memory()
     sw = psutil.swap_memory()
-    du = psutil.disk_usage("/")
+    du = psutil.disk_usage(root_disk_path())
     # ONE process-table pass, right after the 0.5 s window the counters were
     # primed for: the fleet, top process, VM, ollama-runner, session and
     # AegisForge probes all read this table (see the note above _table).

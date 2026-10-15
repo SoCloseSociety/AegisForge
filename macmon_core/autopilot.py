@@ -22,7 +22,7 @@ from .utils import (
     run_cmd,
     send_notification,
 )
-from .platform_compat import load_average, require_os
+from .platform_compat import load_average, require_os, root_disk_path
 
 DAEMON_PID_FILE = MACMON_DIR / "daemon.pid"
 FOCUS_SESSION_FILE = MACMON_DIR / "focus_session.json"
@@ -188,7 +188,7 @@ def _daemon_loop():
 
 def _evaluate_rules(cfg: dict):
     mem = psutil.virtual_memory()
-    disk = psutil.disk_usage("/")
+    disk = psutil.disk_usage(root_disk_path())
     disk_free_gb = disk.free / (1024**3)
 
     zombies = sum(1 for p in psutil.process_iter(["status"]) if p.info.get("status") == psutil.STATUS_ZOMBIE)

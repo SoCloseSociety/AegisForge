@@ -28,6 +28,21 @@ else:
     OS_NAME = _p.system() or "unknown"
 
 
+# ── The volume that "fills up" ───────────────────────────────────────────
+
+def root_disk_path() -> str:
+    """The path whose disk usage means "is the disk full".
+
+    On macOS 10.15+ `/` is the sealed read-only SYSTEM volume (~10 GB). It shares
+    its APFS container with the Data volume, so `free` agrees, but `used` and
+    `percent` only count the system snapshot: a Mac with its Data volume at 91%
+    reported "10.5% used". Every user file lives on /System/Volumes/Data.
+    """
+    if IS_MAC and os.path.isdir("/System/Volumes/Data"):
+        return "/System/Volumes/Data"
+    return "/"
+
+
 # ── Load average (os.getloadavg is Unix-only) ────────────────────────────
 
 def load_average() -> tuple[float, float, float]:
