@@ -7,7 +7,7 @@ import psutil
 from rich.panel import Panel
 from rich.table import Table
 
-from .platform_compat import IS_WINDOWS, dns_flush_cmds
+from .platform_compat import IS_LINUX, IS_WINDOWS, dns_flush_cmds
 from .utils import console, format_size, log_action, run_cmd
 
 
@@ -17,14 +17,15 @@ def run_network(
     process: str = None,
     json_out: bool = False,
 ):
-    console.print(Panel("[bold]aegis network[/] -- Network Connections", border_style="blue"))
+    if not json_out:
+        console.print(Panel("[bold]aegis network[/] -- Network Connections", border_style="blue"))
 
     connections = []
 
     # Try psutil first, fall back to netstat/lsof
     try:
         for conn in psutil.net_connections(kind="inet"):
-            if not conn.pid:
+            if not conn.pid and not (IS_LINUX and conn.status == "LISTEN"):
                 continue
             status = conn.status
             if listening and status != "LISTEN":
@@ -32,11 +33,13 @@ def run_network(
             if established and status != "ESTABLISHED":
                 continue
             try:
+                if not conn.pid:        # Linux hides the owner of another user's socket (sshd, docker...)
+                    raise psutil.AccessDenied()
                 p = psutil.Process(conn.pid)
                 pname = p.name()
                 ram = p.memory_info().rss
             except (psutil.NoSuchProcess, psutil.AccessDenied):
-                pname = "?"
+                pname = "?" if conn.pid else "(needs root)"
                 ram = 0
             if process and process.lower() not in pname.lower():
                 continue
@@ -83,7 +86,7 @@ def run_network(
             "CLOSE_WAIT": "yellow", "TIME_WAIT": "dim", "SYN_SENT": "yellow",
         }.get(c["status"], "white")
         table.add_row(
-            c["process"][:18], str(c["pid"]), c["local"],
+            c["process"][:18], str(c["pid"] or "-"), c["local"],
             c["remote"], f"[{status_color}]{c['status']}[/]",
             format_size(c["ram"]),
         )

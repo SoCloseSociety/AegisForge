@@ -674,6 +674,7 @@ class TestBigFilesSkipsMountPoints:
         def fake_walk(base):
             yield "/", dirs, []                               # only the top level of "/"
         monkeypatch.setattr(disk.os, "walk", fake_walk)
+        monkeypatch.setattr(disk, "IS_LINUX", False)          # Linux also stays on one device (test_linux_vitals.py)
         disk._scan_big_files(disk.Path("/"), 1)
         # /proc, /dev, /Volumes are pruned; /System stays (only /System/Volumes is a mount)
         assert "home" in dirs and "System" in dirs

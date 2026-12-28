@@ -83,7 +83,8 @@ def run_gc(
     permanent: bool = False,
     json_out: bool = False,
 ):
-    console.print(Panel("[bold]aegis gc[/] -- Dev Garbage Collector", border_style="yellow"))
+    if not json_out:
+        console.print(Panel("[bold]aegis gc[/] -- Dev Garbage Collector", border_style="yellow"))
 
     cfg = load_config()
     gc_cfg = cfg.get("gc", {})
@@ -196,6 +197,10 @@ def run_gc(
 
         progress.remove_task(task)
 
+    if json_out:
+        console.print_json(json.dumps(categories, default=str))
+        return
+
     # Display
     total_size = sum(c["size"] for c in categories)
     total_count = sum(c["count"] for c in categories)
@@ -210,10 +215,6 @@ def run_gc(
 
     table.add_row("[bold]TOTAL[/]", f"[bold]{total_count}[/]", f"[bold]{format_size(total_size)}[/]")
     console.print(table)
-
-    if json_out:
-        console.print_json(json.dumps(categories, default=str))
-        return
 
     if scan or total_size == 0:
         if total_size == 0:

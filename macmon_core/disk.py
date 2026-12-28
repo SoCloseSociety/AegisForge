@@ -13,6 +13,7 @@ from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
+from .platform_compat import IS_LINUX
 from .utils import console, dir_size, format_size, get_db
 
 # Mount points a full-disk walk (`disk`, `bigfiles`, the app's Disk view) must
@@ -22,6 +23,29 @@ from .utils import console, dir_size, format_size, get_db
 # _disk_entries so the two walkers cannot drift.
 SKIP_MOUNTS = {"/proc", "/dev", "/sys", "/Volumes", "/System/Volumes",
                "/System/Volumes/Data", "/private/var/vm"}
+
+
+def _same_volume(root: str, dirs: list[str], dev: int | None) -> list[str]:
+    """Linux: the sub-directories that live on ``dev``, the device the walk
+    started on (like `du -x`). Without this `aegis disk /` also walked every
+    other disk, both sides of a bind mount and the network shares."""
+    if dev is None:
+        return dirs
+    keep = []
+    for d in dirs:
+        try:
+            if os.lstat(os.path.join(root, d)).st_dev == dev:
+                keep.append(d)
+        except OSError:
+            continue
+    return keep
+
+
+def _walk_dev(base) -> int | None:
+    try:
+        return os.stat(base).st_dev if IS_LINUX else None
+    except OSError:
+        return None
 
 
 FILE_CATEGORIES = {
@@ -102,11 +126,13 @@ def _scan_big_files(base: Path, min_bytes: int, file_type: str = None, older: in
     # Bounded min-heap of (size, seq, entry) holding the N largest files
     heap = []
     seq = 0
+    dev = _walk_dev(base)
 
     for root, dirs, files in os.walk(base):
         # Skip system directories (by name) and the dangerous mount points (by path)
         dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".Spotlight")
                    and os.path.join(root, d) not in skip_abs]
+        dirs[:] = _same_volume(root, dirs, dev)
         for fname in files:
             fpath = Path(root) / fname
             if fpath.is_symlink():
@@ -176,7 +202,8 @@ def find_big_files(
     base = Path(path).expanduser()
     min_bytes = _parse_size(min_size)
 
-    console.print(Panel(f"[bold]aegis bigfiles[/] -- {base} (min: {format_size(min_bytes)})", border_style="cyan"))
+    if not json_out:
+        console.print(Panel(f"[bold]aegis bigfiles[/] -- {base} (min: {format_size(min_bytes)})", border_style="cyan"))
 
     with Progress(SpinnerColumn(), TextColumn("{task.description}"), console=console) as progress:
         task = progress.add_task("Scanning for large files...", total=None)
@@ -218,14 +245,14 @@ def find_big_files(
     console.print(table)
 
 
-def _size_and_count(path: Path, skip_paths: set[str]) -> tuple[int, int]:
+def _size_and_count(path: Path, skip_paths: set[str], dev: int | None = None) -> tuple[int, int]:
     """Size and file count in one traversal (hardlink-aware, prunes skip_paths)."""
     total = 0
     count = 0
     seen_links: set[tuple[int, int]] = set()  # count hardlinked files once
     try:
         for root, dirs, files in os.walk(path):
-            dirs[:] = [d for d in dirs if os.path.join(root, d) not in skip_paths]
+            dirs[:] = _same_volume(root, [d for d in dirs if os.path.join(root, d) not in skip_paths], dev)
             for fname in files:
                 try:
                     st = os.lstat(os.path.join(root, fname))
@@ -260,12 +287,15 @@ def _disk_entries(base: Path) -> list[dict]:
         skip_paths.add(str(home / "Library/CloudStorage"))
 
     entries = []
+    dev = _walk_dev(base)
     for d in base.iterdir():
         if d.is_symlink() or str(d) in skip_paths:
             continue
         try:
             if d.is_dir():
-                s, count = _size_and_count(d, skip_paths)
+                if not _same_volume(str(base), [d.name], dev):
+                    continue                # another volume: `aegis disk <that path>` measures it
+                s, count = _size_and_count(d, skip_paths, dev)
                 mtime = d.stat().st_mtime
                 entries.append({
                     "path": str(d),
@@ -292,7 +322,8 @@ def _disk_entries(base: Path) -> list[dict]:
 
 def analyze_disk(path: str = "~", json_out: bool = False):
     base = Path(path).expanduser()
-    console.print(Panel(f"[bold]aegis disk[/] -- {base}", border_style="cyan"))
+    if not json_out:
+        console.print(Panel(f"[bold]aegis disk[/] -- {base}", border_style="cyan"))
 
     try:
         entries = _disk_entries(base)

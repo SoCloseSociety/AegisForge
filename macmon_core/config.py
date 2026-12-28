@@ -3,7 +3,6 @@
 import subprocess
 
 from rich.panel import Panel
-from rich.syntax import Syntax
 
 from .utils import CONFIG_PATH, console, ensure_dirs, log_action
 
@@ -105,6 +104,7 @@ def show_config():
         console.print("[yellow]No config found. Run `aegis config --init` first.[/yellow]")
         return
     content = CONFIG_PATH.read_text()
+    from rich.syntax import Syntax      # pygments: ~30 ms of CPU nobody else needs
     syntax = Syntax(content, "toml", theme="monokai", line_numbers=True)
     console.print(Panel(syntax, title="aegis config", border_style="cyan"))
 

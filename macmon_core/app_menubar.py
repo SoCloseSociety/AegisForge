@@ -108,14 +108,18 @@ def gather() -> dict:
             "load1": latest.get("load1"),
             "disk_free_gb": latest.get("disk_free_gb"),
         }
+        # Linux samples only: which volume that is, every volume, memory stall, zram
+        out["vitals"].update({k: latest[k] for k in ("disk_vol", "disk_pct", "vols", "vol_low", "psi", "zram")
+                              if k in latest})
         t = aegis.trends(rows, cfg, now)
         findings = []
-        for det in (aegis.detect_swap_trend, aegis.detect_memory_trend, aegis.detect_load):
+        for det in (aegis.detect_swap_trend, aegis.detect_memory_trend, aegis.detect_load, aegis.detect_stall):
             f = det(t, cfg)
             if f:
                 findings.append(f)
         try:
             findings.extend(aegis.detect_swarm(t, cfg) or [])
+            findings.extend(aegis.detect_volumes(t, cfg))
         except Exception:
             pass
         f = aegis.detect_leaks(t, cfg)
@@ -174,7 +178,8 @@ def menu_lines(snap: dict) -> list[str]:
     lines.append(f"Swap: {sg:.1f} GB" if sg is not None else "Swap: --")
     lines.append(_fmt("Load", v.get("load1")))
     df = v.get("disk_free_gb")
-    lines.append(f"Disk free: {df:.0f} GB" if df is not None else "Disk free: --")
+    where = f" on {v['disk_vol']}" if v.get("disk_vol") else ""
+    lines.append(f"Disk free: {df:.0f} GB{where}" if df is not None else "Disk free: --")
 
     findings = snap.get("findings", [])
     if findings:
