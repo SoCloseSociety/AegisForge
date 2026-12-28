@@ -171,7 +171,46 @@ def parse_nft_json(text: str) -> list[dict]:
 
 def parse_nft_conf(text: str) -> list[str]:
     """Policies of every `hook input` chain declared in an nftables.conf."""
-    return [m.lower() for m in _NFT_INPUT_RE.findall(text or "")]
+    return [m.lower() for m in _NFT_INPUT_RE.findall(_no_comments(text))]
+
+
+def _no_comments(text: str | None) -> str:
+    return re.sub(r"#.*", "", text or "")
+
+
+_NFT_FORWARD_RE = re.compile(r"hook\s+forward\b[^;\n]*;\s*policy\s+(drop|reject)", re.I)
+
+
+def forward_closed(h: "Host") -> bool:
+    """Does a default-deny FORWARD chain stand in front of routed (container) traffic?"""
+    if h.which("nft"):
+        rc, out, _ = h.cmd(["nft", "-j", "list", "ruleset"])
+        if rc == 0:
+            try:
+                items = json.loads(out).get("nftables", [])
+            except (ValueError, AttributeError):
+                items = []
+            # docker's own iptables-nft FORWARD chain (table "filter") accepts what it published
+            return any(isinstance(i, dict) and isinstance(i.get("chain"), dict) and i["chain"].get("hook") == "forward"
+                       and i["chain"].get("policy") == "drop"
+                       and not (i["chain"].get("family") in ("ip", "ip6") and i["chain"].get("table") == "filter")
+                       for i in items)
+    return bool(_NFT_FORWARD_RE.search(_no_comments(h.read("/etc/nftables.conf"))))
+
+
+def docker_published(h: "Host") -> list[str]:
+    """Container ports published on a non-loopback address. Docker DNATs them:
+    they are FORWARDED, so an INPUT policy (nftables or ufw) never sees them."""
+    out = set()
+    for d in h.glob("/proc/[0-9]*/comm"):
+        if (h.read(d) or "").strip() != "docker-proxy":
+            continue
+        args = (h.read(d[:-4] + "cmdline") or "").split("\0")
+        opt = {args[i]: args[i + 1] for i in range(len(args) - 1) if args[i].startswith("-")}
+        port, proto = opt.get("-host-port"), opt.get("-proto", "tcp")
+        if port and _exposed(opt.get("-host-ip", "")):
+            out.add(f"{proto}/{port}")
+    return sorted(out)
 
 
 def check_firewall(h: Host) -> dict:
@@ -185,6 +224,10 @@ def check_firewall(h: Host) -> dict:
             live = parse_nft_json(out)
     if live is not None and live:
         closed = [c for c in live if c["policy"] in ("drop", "reject")]
+        fams = {c["family"] for c in closed}
+        if closed and "inet" not in fams and not {"ip", "ip6"} <= fams:
+            return _chk(cid, name, "warn", f"nftables drops by default for {'IPv4' if 'ip' in fams else 'IPv6'} only: "
+                        "the other IP version is open", hint_none, weight=w, source="nft live")
         if closed:
             c = closed[0]
             return _chk(cid, name, "pass", f"nftables: input policy {c['policy']} "
@@ -210,6 +253,11 @@ def check_firewall(h: Host) -> dict:
     if conf_pols:
         rc, out, _ = h.cmd(["systemctl", "is-enabled", "nftables"])
         enabled = out.strip() == "enabled"
+        _, act, _ = h.cmd(["systemctl", "is-active", "nftables"])
+        if enabled and act.strip() in ("failed", "inactive"):
+            return _chk(cid, name, "fail", f"nftables.conf exists but its service is {act.strip()}: the rules are not "
+                        "loaded", "sudo systemctl restart nftables; journalctl -u nftables", weight=w,
+                        source="nftables.conf")
     if live is not None and not live:
         # we COULD read the live ruleset and there is no input chain at all
         return _chk(cid, name, "fail", "no input filtering in the live ruleset", hint_none, weight=w,
@@ -284,14 +332,14 @@ def check_listening(h: Host, firewall_closed: bool) -> dict:
     exposed = [s for s in socks if s["exposed"]]
     seen, items = set(), []
     for s in exposed:
-        key = (s["proto"], s["addr"], s["port"])
+        key = (s["proto"], s["port"])        # 0.0.0.0 and [::] of one service are one port
         if key in seen:
             continue
         seen.add(key)
         who = f"{s['process']} (pid {s['pid']})" if s["process"] else "owner hidden (needs root)"
         items.append(f"{s['proto']} {s['addr']}:{s['port']} -- {who}")
     bad = [s for s in exposed if s["port"] in SUSPICIOUS_PORTS]
-    detail = f"{len(socks)} listening, {len(seen)} reachable beyond loopback"
+    detail = f"{len(socks)} listening, {len(seen)} port(s) bound beyond loopback"
     if bad:
         return _chk(cid, name, "fail", detail + "; suspicious port(s): " +
                     ", ".join(f"{s['port']} ({SUSPICIOUS_PORTS[s['port']]})" for s in bad),
@@ -299,8 +347,13 @@ def check_listening(h: Host, firewall_closed: bool) -> dict:
     if seen and not firewall_closed:
         return _chk(cid, name, "warn", detail + " and no default-deny firewall in front of them",
                     "Bind services to 127.0.0.1, or enable a default-deny firewall", items, w, "ss")
+    pub = docker_published(h) if seen else []
+    if pub and not forward_closed(h):
+        return _chk(cid, name, "warn", f"{detail}; {len(pub)} published by Docker bypass the input firewall: "
+                    + ", ".join(pub[:8]), "Publish on loopback (`-p 127.0.0.1:PORT:PORT`), or drop by default in a "
+                    "forward chain / the DOCKER-USER chain", [f"docker {p}" for p in pub] + items, w, "ss")
     if seen:
-        detail += " (filtered by the default-deny firewall)"
+        detail += " (behind the default-deny firewall)"
     return _chk(cid, name, "pass", detail, "", items, w, "ss")
 
 
@@ -311,10 +364,22 @@ SSHD_DEFAULTS = {"permitrootlogin": "prohibit-password", "passwordauthentication
 
 
 def sshd_effective(h: Host, path: str = "/etc/ssh/sshd_config") -> tuple[dict, int]:
+    """(settings, number of Match blocks seen): see ``sshd_parse``."""
+    p = sshd_parse(h, path)
+    return p["settings"], p["matches"]
+
+
+_WEAK_IN_MATCH = {"permitrootlogin": ("yes",), "passwordauthentication": ("yes",),
+                  "kbdinteractiveauthentication": ("yes",), "permitemptypasswords": ("yes",)}
+
+
+def sshd_parse(h: Host, path: str = "/etc/ssh/sshd_config") -> dict:
     """Global sshd settings as sshd resolves them: FIRST value wins, Include is
     expanded in place (relative to /etc/ssh), a Match block runs to the end of
-    its file. Returns (settings, number of Match blocks seen)."""
+    its file. Returns {settings, matches, weak: [what a Match block opens up],
+    unreadable: [included files this user cannot read]}."""
     vals: dict[str, str] = {}
+    weak, unreadable = [], []
     matches = [0]
 
     def parse(p: str, depth: int):
@@ -322,8 +387,10 @@ def sshd_effective(h: Host, path: str = "/etc/ssh/sshd_config") -> tuple[dict, i
             return
         text = h.read(p)
         if text is None:
+            if h.exists(p):
+                unreadable.append(p)
             return
-        in_match = False
+        in_match, cond = False, ""
         for raw in text.splitlines():
             s = raw.strip()
             if not s or s.startswith("#"):
@@ -332,10 +399,12 @@ def sshd_effective(h: Host, path: str = "/etc/ssh/sshd_config") -> tuple[dict, i
             k = parts[0].lower()
             v = parts[1].strip() if len(parts) > 1 else ""
             if k == "match":
-                in_match = True
+                in_match, cond = v.lower() != "all", v
                 matches[0] += 1
                 continue
             if in_match:
+                if v.split()[:1] and v.split()[0].lower() in _WEAK_IN_MATCH.get(k, ()):
+                    weak.append(f"Match {cond}: {parts[0]} {v}")
                 continue
             if k == "include":
                 for pat in v.split():
@@ -346,11 +415,11 @@ def sshd_effective(h: Host, path: str = "/etc/ssh/sshd_config") -> tuple[dict, i
             vals.setdefault(k, v.split()[0].lower() if v else "")
 
     parse(path, 0)
-    return vals, matches[0]
+    return {"settings": vals, "matches": matches[0], "weak": weak, "unreadable": unreadable}
 
 
 def _sshd_running(h: Host) -> bool | None:
-    for unit in ("ssh", "sshd"):
+    for unit in ("ssh", "sshd", "ssh.socket", "sshd.socket"):      # Debian / Ubuntu may socket-activate it
         rc, out, _ = h.cmd(["systemctl", "is-active", unit])
         if out.strip() == "active":
             return True
@@ -363,7 +432,8 @@ def check_ssh(h: Host) -> dict:
         return _chk(cid, name, "pass", "OpenSSH server not installed", weight=w, source="sshd_config")
     if not h.readable("/etc/ssh/sshd_config"):
         return _chk(cid, name, "unknown", "sshd_config not readable as this user", weight=w, source="sshd_config")
-    vals, nmatch = sshd_effective(h)
+    parsed = sshd_parse(h)
+    vals, nmatch = parsed["settings"], parsed["matches"]
     eff = dict(SSHD_DEFAULTS)
     eff.update({k: v for k, v in vals.items() if k in SSHD_DEFAULTS})
     running = _sshd_running(h)
@@ -384,6 +454,12 @@ def check_ssh(h: Host) -> dict:
         return _chk(cid, name, "warn", detail + "; passwords accepted",
                     "Use keys only: `PasswordAuthentication no` + `KbdInteractiveAuthentication no` "
                     "(check your key login works first)", weight=w, source="sshd_config")
+    if parsed["weak"] and running is not False:
+        return _chk(cid, name, "warn", detail + "; a Match block re-opens it for some clients",
+                    "Check that these exceptions are wanted", parsed["weak"], w, "sshd_config")
+    if parsed["unreadable"]:
+        return _chk(cid, name, "unknown", detail + f"; {len(parsed['unreadable'])} included file(s) not readable as "
+                    "this user, they may change this", "", parsed["unreadable"], w, "sshd_config")
     return _chk(cid, name, "pass", detail, weight=w, source="sshd_config")
 
 
@@ -417,12 +493,16 @@ def check_mac(h: Host) -> dict:
 
 # ── 5. Updates (apt) ──────────────────────────────────────────────────────
 
-_PERIODIC_RE = re.compile(r'APT::Periodic::(Unattended-Upgrade|Update-Package-Lists)\s+"(\d+)"')
+_PERIODIC_RE = re.compile(r'APT::Periodic::(Unattended-Upgrade|Update-Package-Lists|Enable)\s+"(\d+)"')
 
 
 def apt_periodic(h: Host) -> dict:
-    """APT::Periodic values after apt's lexical-order override (last wins)."""
+    """APT::Periodic values: asked to apt itself (it also reads the nested
+    `APT::Periodic { ... }` form and apt.conf), else the files in lexical order."""
     vals = {}
+    rc, out, _ = h.cmd(["apt-config", "dump"])
+    if rc == 0 and "APT::" in out:
+        return {k: int(v) for k, v in _PERIODIC_RE.findall(out)}
     for f in h.listdir("/etc/apt/apt.conf.d"):
         text = h.read("/etc/apt/apt.conf.d/" + f) or ""
         for line in text.splitlines():
@@ -452,6 +532,13 @@ def check_updates(h: Host, now: float | None = None) -> dict:
                     weight=w, source="apt")
     per = apt_periodic(h)
     auto = per.get("Unattended-Upgrade", 0) >= 1 and h.exists("/usr/bin/unattended-upgrade")
+    why = ""
+    if auto and per.get("Enable", 1) == 0:
+        auto, why = False, " (APT::Periodic::Enable is 0)"
+    elif auto:
+        _, state, _ = h.cmd(["systemctl", "is-enabled", "apt-daily-upgrade.timer"])
+        if state.strip() in ("disabled", "masked"):
+            auto, why = False, f" (configured, but apt-daily-upgrade.timer is {state.strip()})"
     rc, out, err = h.cmd(["apt-get", "-s", "-o", "Debug::NoLocking=1", "upgrade"], timeout=90)
     total, sec = parse_apt_sim(out) if rc == 0 else (None, [])
     newest = 0.0
@@ -460,7 +547,7 @@ def check_updates(h: Host, now: float | None = None) -> dict:
         if st:
             newest = max(newest, st.st_mtime)
     age_d = ((now or _t.time()) - newest) / 86400 if newest else None
-    notes = ["unattended-upgrades ON" if auto else "unattended-upgrades OFF"]
+    notes = ["unattended-upgrades ON" if auto else "unattended-upgrades OFF" + why]
     if total is not None:
         notes.append(f"{total} upgradable, {len(sec)} security")
     else:
@@ -515,7 +602,11 @@ def check_encryption(h: Host) -> dict:
     if rc != 0:
         return _chk(cid, name, "unknown", "lsblk unavailable", weight=w, source="lsblk")
     mounts = lsblk_mounts(out)
-    rows = [(mp, mounts[mp]) for mp in DATA_MOUNTS if mp in mounts]
+    by_dev: dict = {}
+    for mp in DATA_MOUNTS:                 # /home and /persist may be bind mounts of ONE filesystem
+        if mp in mounts:
+            by_dev.setdefault(mounts[mp]["dev"], []).append(mp)
+    rows = [(" + ".join(mps), mounts[mps[0]]) for mps in by_dev.values()]
     if not rows:
         return _chk(cid, name, "unknown", "root filesystem not found in lsblk", weight=w, source="lsblk")
     plain = [f"{mp} on {m['dev']} ({m['fstype'] or '?'}): not encrypted" for mp, m in rows if not m["encrypted"]]
@@ -548,8 +639,9 @@ def check_failed_logins(h: Host) -> dict:
             return _chk(cid, name, "unknown", "system journal not readable as this user "
                         "(root or the adm / systemd-journal group)", weight=w, source="journal")
     total, ips = 0, {}
-    for comm in ("sshd", "sudo", "login"):
-        rc, out, err = h.cmd(["journalctl", "--no-pager", "-o", "cat", "--since=-24h", f"_COMM={comm}"])
+    # OpenSSH 9.8+ (Debian 13) logs from sshd-session / sshd-auth, no longer from sshd
+    for comms in (("sshd", "sshd-session", "sshd-auth"), ("sudo",), ("login",)):
+        rc, out, err = h.cmd(["journalctl", "--no-pager", "-o", "cat", "--since=-24h", *(f"_COMM={c}" for c in comms)])
         if "not seeing messages from other users" in (out + err) or _permission_error(rc, out, err):
             return _chk(cid, name, "unknown", "system journal not readable as this user "
                         "(root or the adm / systemd-journal group)", weight=w, source="journal")
@@ -610,6 +702,8 @@ def check_sudoers(h: Host) -> dict:
     if nopass:
         return _chk(cid, name, "warn", detail + f"; {len(nopass)} rule(s) grant every command without a password",
                     "Restrict NOPASSWD to the exact commands that need it", nopass + notes, w, "sudoers")
+    if unreadable:            # owner and modes are fine, the RULES were not seen: not a clean pass
+        return _chk(cid, name, "unknown", detail + "; owner and modes are right", "", notes, w, "sudoers")
     return _chk(cid, name, "pass", detail, "", notes, w, "sudoers")
 
 
@@ -673,14 +767,17 @@ def check_boot(h: Host) -> dict:
 
 def check_fail2ban(h: Host, ssh: dict, listening: dict) -> dict:
     name, cid, w = "fail2ban", "fail2ban", 5
+    ssh_exposed = any(":22 " in (i + " ") or "sshd" in i for i in listening.get("items", []))
+    pw = "passwords accepted" in ssh.get("detail", "") or bool(ssh.get("items"))
     if h.which("fail2ban-client") or h.exists("/usr/bin/fail2ban-server"):
         rc, out, _ = h.cmd(["systemctl", "is-active", "fail2ban"])
         if out.strip() == "active":
             return _chk(cid, name, "pass", "installed and running", weight=w, source="fail2ban")
-        return _chk(cid, name, "warn", "installed but not running", "sudo systemctl enable --now fail2ban",
+        if not (ssh_exposed and pw):
+            return _chk(cid, name, "pass", "installed, not running (not needed: SSH is key-only or not exposed)",
+                        weight=w, source="fail2ban")
+        return _chk(cid, name, "warn", "installed but not running while SSH accepts passwords", "sudo systemctl enable --now fail2ban",
                     weight=w, source="fail2ban")
-    ssh_exposed = any(":22 " in (i + " ") or "sshd" in i for i in listening.get("items", []))
-    pw = "passwords accepted" in ssh.get("detail", "")
     if ssh_exposed and pw:
         return _chk(cid, name, "warn", "not installed while SSH accepts passwords from the network",
                     "sudo apt install fail2ban (or make SSH key-only)", weight=w, source="fail2ban")
@@ -758,7 +855,7 @@ def fix_plan(result: dict, h: Host | None = None) -> list[dict]:
     plan = []
     by = {c["id"]: c for c in result.get("checks", [])}
     up = by.get("updates")
-    if up and "unattended-upgrades OFF" in up["detail"] and h.exists("/usr/bin/unattended-upgrade"):
+    if up and re.search(r"unattended-upgrades OFF(?! \()", up["detail"]) and h.exists("/usr/bin/unattended-upgrade"):
         plan.append({"id": "updates", "kind": "write", "args": [AUTO_UPGRADES_FILE, AUTO_UPGRADES_TEXT],
                      "what": f"enable unattended security upgrades ({AUTO_UPGRADES_FILE})",
                      "undo": f"restore {AUTO_UPGRADES_FILE}.aegis-bak (or delete the file)"})

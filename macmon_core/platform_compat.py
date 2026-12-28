@@ -47,6 +47,21 @@ def root_disk_path() -> str:
     return "/"
 
 
+def tightest_disk_path() -> str:
+    """The volume closest to full. On Linux / is often a small system disk next
+    to a big data one: whichever is fuller matters. Elsewhere: root_disk_path()."""
+    if IS_LINUX:
+        try:
+            from . import linux_vitals as lv
+            vols = lv.volumes()
+            v = lv.tightest(vols, lv.low_volumes(vols, {}))
+            if v:
+                return v["mp"]
+        except Exception:
+            pass
+    return root_disk_path()
+
+
 # ── Windows plumbing (every helper is a no-op elsewhere) ─────────────────
 
 def no_window() -> dict:

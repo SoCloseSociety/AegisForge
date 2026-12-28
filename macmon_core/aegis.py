@@ -46,9 +46,12 @@ SAFETY INVARIANTS (each is locked by tests/test_aegis.py):
      signal time, and the signal is SIGTERM -- never SIGKILL. In one line:
      never a workload with a live parent or an active/listening socket.
 """
+import functools
 import os
 import signal
 import socket
+import sys
+import time
 from collections import Counter
 from dataclasses import dataclass
 
@@ -195,6 +198,12 @@ def _tuples(v, n: int) -> list:
     return out
 
 
+def _lists(v, n: int) -> list:
+    """Entries of length n that start with a name (the other cells may be None or text)."""
+    return [list(e) for e in (v if isinstance(v, (list, tuple)) else [])
+            if isinstance(e, (list, tuple)) and len(e) == n and isinstance(e[0], str)]
+
+
 def _strs(v) -> list:
     return [str(x) for x in v] if isinstance(v, (list, tuple)) else []
 
@@ -247,6 +256,13 @@ _ATTRS = ["pid", "ppid", "name", "cmdline", "exe", "create_time", "cpu_percent",
           "memory_info", "username", "status"] + (["terminal"] if _HAS_TTY else [])
 
 
+def _prime_psutil():
+    """The first cpu_percent of a process is always 0.0: take it, wait, go on."""
+    for _ in psutil.process_iter(["cpu_percent"]):
+        pass
+    time.sleep(0.5)
+
+
 def _current_user() -> str:
     try:
         return psutil.Process().username()
@@ -257,9 +273,35 @@ def _current_user() -> str:
 _ME = _current_user()
 
 
+FAST_SCAN = sys.platform.startswith("linux")   # /proc read directly (see linux_proc.py), ~5x less CPU
+_primed = None
+
+
+def prime() -> bool:
+    """Linux: note every process's CPU ticks, so the next ``scan()`` measures
+    from here. False = not available, the caller primes psutil instead."""
+    global _primed
+    _primed = None
+    if FAST_SCAN:
+        try:
+            from . import linux_proc
+            _primed = linux_proc.prime()
+        except Exception:
+            _primed = None
+    return _primed is not None
+
+
 def scan() -> list[dict]:
     """One pass over the process table -> plain dicts (hermetic tests build
     the same dicts by hand, so nothing below needs psutil)."""
+    global _primed
+    if _primed is not None:
+        since, _primed = _primed, None
+        try:
+            from . import linux_proc
+            return linux_proc.table(since)
+        except Exception:
+            _prime_psutil()        # never a table full of 0.0 CPU
     procs = []
     for p in psutil.process_iter(_ATTRS):
         try:
@@ -371,9 +413,12 @@ def family_of(p: dict):
     'headless' is browser AUTOMATION only (puppeteer/playwright caches, Chrome
     for Testing, or --headless on a browser binary) -- a name merely containing
     'headless' (qemu-system-aarch64-headless, the Android emulator) is NOT it."""
-    name = (p.get("name") or "").lower()
-    cmd = (p.get("cmd") or "").lower()
-    exe = (p.get("exe") or "").lower()
+    return _family(p.get("name") or "", p.get("cmd") or "", p.get("exe") or "")
+
+
+@functools.lru_cache(maxsize=4096)       # asked ~4 times per process and per sample
+def _family(name: str, cmd: str, exe: str):
+    name, cmd, exe = name.lower(), cmd.lower(), exe.lower()
     # '/'-normalized so the forward-slash automation paths match a Windows backslash cmdline too.
     hay = (exe + " " + cmd).replace("\\", "/")
     if any(s in hay for s in _AUTOMATION_PATHS):
@@ -659,6 +704,10 @@ def trends(rows: list[dict], cfg: dict, now: float) -> dict:
     swap_slope = slope_per_min([(r.get("ts"), r.get("swap_gb")) for r in recent])
     ram_slope = slope_per_min([(r.get("ts"), r.get("ram")) for r in recent])
     swap_crit = _num(cfg, "swap_critical_gb", 8.0)
+    # A default line in GB means nothing on a machine with 50 GB of zram: there
+    # (Linux rows carry the capacity) the line is 80 % of the swap, if higher.
+    if swap_crit == 8.0:
+        swap_crit = max(swap_crit, 0.8 * _as_float(latest.get("swap_total_gb")))
     ram_crit = _num(cfg, "ram_critical", 90.0)
 
     ncpu = _as_int(latest.get("ncpu")) or (psutil.cpu_count() or 1)
@@ -699,6 +748,8 @@ def trends(rows: list[dict], cfg: dict, now: float) -> dict:
                   "names": _strs(latest.get("leakn"))},
         "topn": _tuples(latest.get("topn"), 3),
         "toprss": _tuples(latest.get("toprss"), 2),
+        "vols": _lists(latest.get("vols"), 5), "vol_low": _lists(latest.get("vol_low"), 3),
+        "psi": [r["psi"] for r in recent[-2:] if isinstance(r.get("psi"), dict)],
         "span_min": max(0.0, span),
         "growth_min": max(0.0, growth_min),
         "points": len(recent),
@@ -808,15 +859,57 @@ def detect_leaks(t: dict, cfg: dict):
                    1800, "medium")
 
 
+def detect_volumes(t: dict, cfg: dict) -> list:
+    """A volume low on space or on inodes (Linux samples). The thresholds and
+    the hysteresis were applied by the sampler (linux_vitals.low_volumes)."""
+    vols = {v[0]: v for v in t.get("vols") or []}
+    out = []
+    for mp, kind, level in t.get("vol_low") or []:
+        v = vols.get(mp)
+        if not v:
+            continue
+        crit = level == 2
+        free, used, inode, label = _as_float(v[1]), _as_float(v[2]), _as_float(v[3]), v[4]
+        if kind == "inodes":
+            title = "no room for new files" if crit else "inodes running out"
+            msg = (f"{label}: {inode:.0f}% of the inodes (file count) are used while {free:.0f} GB look free. At 100% "
+                   f"nothing can create a file there. Find the pile: du --inodes -xd1 {mp} | sort -n | tail")
+        else:
+            title = "disk almost full" if crit else "low disk"
+            msg = f"{label}: {free:.1f} GB free ({used:.0f}% used). See what fills it: aegis bigfiles {mp}"
+        out.append(Finding(f"{'inodes' if kind == 'inodes' else 'disk'}:{mp}" + (":critical" if crit else ""),
+                           title, msg, 1800 if crit else 3600, "critical" if crit else "high"))
+    return out
+
+
+def detect_stall(t: dict, cfg: dict):
+    """Memory stall: the share of the last minute in which EVERY task waited
+    for memory (PSI "full"), on two samples in a row. This, not the amount of
+    swap in use, is what a machine that thrashes looks like."""
+    p = t.get("psi") or []
+    if len(p) < 2:
+        return None
+    full = min(_as_float(x.get("mem_full")) for x in p)
+    if full < _num(cfg, "psi_mem_full", 5.0):
+        return None
+    crit = full >= _num(cfg, "psi_mem_full_critical", 20.0)
+    return Finding("stall" + (":critical" if crit else ""), "memory stall",
+                   f"All tasks waited for memory {_as_float(p[-1].get('mem_full')):.0f}% of the last minute "
+                   f"(swap {t['swap']['gb']:.1f} GB, RAM {t['ram']['pct']:.0f}%): the machine is thrashing.{_rss_note(t)} "
+                   f"Close the heaviest: aegis ps --sort ram.", 900, "critical" if crit else "high")
+
+
 def analyze(rows: list[dict], cfg: dict, now: float) -> list:
     """All proactive findings for the current history. Pure; notify-only."""
     t = trends(rows, cfg, now)
     if not t:
         return []
     found = []
-    for f in (detect_swap_trend(t, cfg), detect_memory_trend(t, cfg), detect_load(t, cfg), detect_leaks(t, cfg)):
+    for f in (detect_swap_trend(t, cfg), detect_memory_trend(t, cfg), detect_load(t, cfg), detect_leaks(t, cfg),
+              detect_stall(t, cfg)):
         if f:
             found.append(f)
+    found.extend(detect_volumes(t, cfg))
     found.extend(detect_swarm(t, cfg))
     return found
 

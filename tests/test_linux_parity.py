@@ -252,7 +252,8 @@ def test_lsblk_tree():
 def test_encryption_check(tmp_path):
     key = ("lsblk", "-J", "-o", "NAME,TYPE,FSTYPE,MOUNTPOINTS")
     c = ls.check_encryption(make_host(tmp_path, cmds={key: (0, LSBLK_PLAIN, "")}))
-    assert c["status"] == "warn" and len(c["items"]) == 3
+    assert c["status"] == "warn" and len(c["items"]) == 2          # /home and /persist are one filesystem
+    assert c["items"][1].startswith("/home + /persist on nvme0n1p4")
     assert ls.check_encryption(make_host(tmp_path, cmds={key: (0, LSBLK_LUKS, "")}))["status"] == "pass"
 
 
@@ -625,3 +626,105 @@ def test_linux_cli_routes_security_to_the_linux_audit():
                        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))), timeout=180)
     d = json.loads(r.stdout)
     assert d["platform"] == "Linux" and 0 <= d["score"] <= 100 and d["checks"]
+
+
+# ── second pass: what a Debian 13 workstation showed ─────────────────────
+
+def test_docker_published_ports_bypass_the_input_firewall(tmp_path):
+    ss = 'tcp LISTEN 0 1 0.0.0.0:6380 0.0.0.0:*\ntcp LISTEN 0 1 [::]:6380 [::]:*\ntcp LISTEN 0 1 0.0.0.0:22 0.0.0.0:*\n'
+    files = {"/proc/40/comm": "docker-proxy\n",
+             "/proc/40/cmdline": "/usr/sbin/docker-proxy\0-proto\0tcp\0-host-ip\x000.0.0.0\0-host-port\x006380\0",
+             "/proc/41/comm": "docker-proxy\n",
+             "/proc/41/cmdline": "/usr/sbin/docker-proxy\0-proto\0tcp\0-host-ip\x00127.0.0.1\0-host-port\x005432\0"}
+    h = make_host(tmp_path, files=files, cmds={("ss", "-H", "-ltnup"): (0, ss, "")})
+    c = ls.check_listening(h, firewall_closed=True)
+    assert c["status"] == "warn" and "tcp/6380" in c["detail"] and "5432" not in c["detail"]
+    assert "2 port(s)" in c["detail"]                        # v4 + v6 of one service are one port
+    # a default-deny forward chain does stand in front of them; a commented one does not
+    conf = "chain forward {\n type filter hook forward priority filter; policy drop;\n}\n"
+    h = make_host(tmp_path, files={"/etc/nftables.conf": conf}, cmds={("ss", "-H", "-ltnup"): (0, ss, "")})
+    assert ls.check_listening(h, firewall_closed=True)["status"] == "pass"
+    h = make_host(tmp_path, files={"/etc/nftables.conf": "# hook forward priority 0; policy drop;\n"},
+                  cmds={("ss", "-H", "-ltnup"): (0, ss, "")})
+    assert ls.check_listening(h, firewall_closed=True)["status"] == "warn"
+
+
+def test_firewall_commented_policy_failed_service_and_ipv4_only(tmp_path):
+    assert ls.parse_nft_conf("# type filter hook input priority 0; policy drop;\n") == []
+    conf = "table inet f {\n chain input {\n  type filter hook input priority filter; policy drop;\n }\n}\n"
+    h = make_host(tmp_path, files={"/etc/nftables.conf": conf},
+                  cmds={("systemctl", "is-enabled", "nftables"): (0, "enabled\n", ""),
+                        ("systemctl", "is-active", "nftables"): (3, "failed\n", "")})
+    assert ls.check_firewall(h)["status"] == "fail"
+    h = make_host(tmp_path, cmds={("nft", "-j", "list"): (0, NFT_DROP.replace('"inet"', '"ip"'), "")})
+    c = ls.check_firewall(h)
+    assert c["status"] == "warn" and "IPv4 only" in c["detail"]
+
+
+def test_ssh_match_block_that_reopens_passwords_warns(tmp_path):
+    base = "PermitRootLogin no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n"
+    h = make_host(tmp_path, files={"/etc/ssh/sshd_config": base + "Match User bob\n  PasswordAuthentication yes\n"},
+                  cmds=_ssh_cmds())
+    c = ls.check_ssh(h)
+    assert c["status"] == "warn" and c["items"] == ["Match User bob: PasswordAuthentication yes"]
+    # socket activation: ssh.service is inactive, the port is open all the same
+    h = make_host(tmp_path, files={"/etc/ssh/sshd_config": "# defaults\n"},
+                  cmds={("systemctl", "is-active", "ssh"): (3, "inactive\n", ""),
+                        ("systemctl", "is-active", "ssh.socket"): (0, "active\n", "")})
+    assert ls.check_ssh(h)["status"] == "warn"
+
+
+@pytest.mark.skipif(not POSIX or os.geteuid() == 0, reason="needs an unprivileged user")
+def test_unreadable_ssh_include_and_sudoers_are_unknown_not_pass(tmp_path):
+    h = make_host(tmp_path, files={"/etc/ssh/sshd_config": "PasswordAuthentication no\nKbdInteractiveAuthentication no\n"
+                                                           "Include /etc/ssh/sshd_config.d/*.conf\n",
+                                   "/etc/ssh/sshd_config.d/1.conf": "PermitRootLogin yes\n"}, cmds=_ssh_cmds())
+    os.chmod(h.p("/etc/ssh/sshd_config.d/1.conf"), 0)
+    assert ls.check_ssh(h)["status"] == "unknown"
+
+
+def test_failed_logins_reads_the_openssh_9_8_session_process(tmp_path):
+    seen = []
+
+    def run(argv):
+        seen.append(argv)
+        return (0, "", "")
+    h = ls.Host(root=str(tmp_path), run=run, which=lambda n: "/usr/bin/" + n, euid=0)
+    ls.check_failed_logins(h)
+    assert any("_COMM=sshd-session" in a and "_COMM=sshd" in a for a in seen)
+
+
+def test_updates_periodic_disabled_or_timer_masked_is_off(tmp_path):
+    clean = "NOTE: This is only a simulation!\n"
+    h = _apt_host(tmp_path, {}, sim=clean)
+    run0 = h._run
+    dump = 'APT::Periodic "";\nAPT::Periodic::Enable "0";\nAPT::Periodic::Unattended-Upgrade "1";\n'
+    h._run = lambda a: (0, dump, "") if a[0] == "apt-config" else run0(a)
+    c = ls.check_updates(h)
+    assert c["status"] == "warn" and "OFF (APT::Periodic::Enable is 0)" in c["detail"]
+    assert ls.fix_plan({"checks": [c]}, h) == []                 # writing 20auto-upgrades would not turn it on
+    h._run = lambda a: (0, dump.replace('"0"', '"1"'), "") if a[0] == "apt-config" else \
+        (1, "masked\n", "") if a[:2] == ["systemctl", "is-enabled"] else run0(a)
+    assert "timer is masked" in ls.check_updates(h)["detail"]
+
+
+def test_fail2ban_stopped_is_fine_when_ssh_is_key_only(tmp_path):
+    h = make_host(tmp_path, cmds={("fail2ban-client",): (0, "", ""), ("systemctl", "is-active"): (3, "inactive\n", "")})
+    lst = {"items": ["tcp 0.0.0.0:22 -- sshd"]}
+    assert ls.check_fail2ban(h, {"detail": "PasswordAuthentication no"}, lst)["status"] == "pass"
+    assert ls.check_fail2ban(h, {"detail": "x; passwords accepted"}, lst)["status"] == "warn"
+
+
+def test_uninstall_keeps_the_settings_of_an_app_it_did_not_remove(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".config/foo").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    trashed = []
+    monkeypatch.setattr(lsys, "_trash_leftovers", lambda left, permanent, console: trashed.extend(left))
+    cmds = {("apt-mark", "showmanual"): (0, "foo\n", "")}
+    host = lambda c: ls.Host(root="/", run=lambda a: c.get(tuple(a[:2]), (127, "", "")), which=lambda n: None)
+    lsys.run_uninstaller("foo", force_yes=True, h=host(cmds))
+    assert trashed == []                                          # apt is only printed: foo is still installed
+    lsys.run_uninstaller("foo", force_yes=True, h=host({}))
+    assert trashed == [str(home / ".config/foo")]                 # gone: now its leftovers may go
+    assert lsys.leftovers("..", h=host({})) == [] and lsys.leftovers("a/b", h=host({})) == []

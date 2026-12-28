@@ -21,6 +21,13 @@ ENGINE = [
     (f"{T}: runaway process", "Google Chrome Helper is at 187% CPU."),
     (f"{T}: network saturated", "Latency 412 ms -- a transfer is monopolizing the link."),
     (f"{T}: low disk", "9 GB free -- run 'aegis sentinel --force-clean'."),
+    (f"{T}: low disk", "/persist (+ /home): 41.2 GB free (95% used). See what fills it: aegis bigfiles /persist"),
+    (f"{T}: disk almost full", "/: 1.2 GB free (99% used). See what fills it: aegis bigfiles /"),
+    (f"{T}: disk almost full", "/data: 1.2 GB free (99% used). See what fills it: aegis bigfiles /data"),
+    (f"{T}: inodes running out", "/tmp: 88% of the inodes (file count) are used while 30 GB look free. At 100% nothing can create a file there. Find the pile: du --inodes -xd1 /tmp | sort -n | tail"),
+    (f"{T}: no room for new files", "/tmp: 98% of the inodes (file count) are used while 30 GB look free. At 100% nothing can create a file there."),
+    (f"{T}: memory stall", "All tasks waited for memory 12% of the last minute (swap 30.0 GB, RAM 97%): the machine is thrashing. Close the heaviest: aegis ps --sort ram."),
+    (f"{T}: high swap", "Swap 30.0 GB -- restart or close some apps."),
     (f"{T}: AI fleet", "17 AI sessions open (claude+codex)."),
     (f"{T}: ollama in memory", "19.6 GB of ollama models loaded and idle (qwen2.5:32b). Unload with: aegis sentinel --unload-ollama"),
     (f"{T}: virtual machine", "A virtual machine (qemu) is holding 6.0 GB. Stop it if you are not using it."),
@@ -58,7 +65,7 @@ def test_every_alert_is_plain_and_short(title, msg, lang):
     assert len(n.title) <= 60 and len(n.body) <= 140 and "\n" not in n.title
     assert not n.title.startswith("Aegis") or "installed" in n.title
     assert n.urgency in ("low", "normal", "critical")
-    assert n.page in ("overview", "processes", "clean", "security", "sentinel")
+    assert n.page in ("overview", "processes", "clean", "security", "sentinel", "disk")
 
 
 def test_languages_differ_and_numbers_follow():
@@ -105,9 +112,18 @@ def _shown(plat):
 
 def test_linux_has_name_icon_urgency_and_escaped_body():
     argv, _ = _shown("linux")
-    assert argv[argv.index("-a") + 1] == "AegisForge" and argv[argv.index("-u") + 1] == "critical"
+    assert argv[argv.index("-a") + 1] == "AegisForge" and argv[argv.index("-u") + 1] == "normal"
     assert argv[argv.index("-i") + 1].endswith("aegisforge.png")
     assert argv[-3:-1] == ["--", NASTY.title] and "&lt;/toast&gt;" in argv[-1]
+
+
+def test_nothing_stays_on_screen():
+    """Even an urgent alert leaves by itself, and does not pile up in the desktop's history."""
+    argv, _ = _shown("linux")
+    assert argv[argv.index("-t") + 1] == "8000" and "int:transient:1" in argv and "critical" not in argv
+    argv, k = _shown("windows")
+    assert "ExpirationTime" in argv[-1] and 'duration="short"' in k["env"]["AEGIS_XML"]
+    assert [notices.on_screen(u) for u in ("low", "normal", "critical")] == ["low", "normal", "normal"]
 
 
 def test_windows_text_never_enters_the_script():
@@ -152,4 +168,4 @@ def test_sentinel_passes_the_page_to_the_desktop(tmp_path, monkeypatch):
     monkeypatch.setattr(sentinel, "_conf", lambda: {"notify_lang": "en", "notify_env": {"OPEN": "app --page {page}"},
                                                     "notify_cmd": [str(tool), "{title}", "{body}", "{urgency}"]})
     sentinel._notify(f"{T}: low disk", "9 GB free -- run 'aegis sentinel --force-clean'.")
-    assert out.read_text() == "The disk is almost full|9 GB left. Free some space with Clean.|critical|app --page clean|"
+    assert out.read_text() == "The disk is filling up|9 GB left. Free some space with Clean.|normal|app --page clean|"

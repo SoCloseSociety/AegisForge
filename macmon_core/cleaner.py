@@ -19,7 +19,7 @@ from rich.table import Table
 
 from .config import load_config
 from .platform_compat import (
-    IS_MAC, IS_WINDOWS, cache_dirs, is_junction, log_dirs, prune_junctions, temp_dirs, trash_refusal,
+    IS_LINUX, IS_MAC, IS_WINDOWS, cache_dirs, is_junction, log_dirs, prune_junctions, temp_dirs, trash_refusal,
 )
 from .utils import (
     confirm_action,
@@ -286,6 +286,9 @@ def run_cleaner(
         return
 
     # Full system clean
+    if json_out:         # nothing but JSON on stdout
+        console.print_json(json.dumps(_scan_all(), default=str))
+        return
     console.print(Panel("[bold]aegis clean[/] -- System Cleaner", border_style="cyan"))
 
     with Progress(SpinnerColumn(), TextColumn("{task.description}"), console=console) as progress:
@@ -311,9 +314,10 @@ def run_cleaner(
     table.add_row("[bold]TOTAL[/]", f"[bold]{total_files}[/]", f"[bold]{format_size(total_size)}[/]", "")
     console.print(table)
 
-    if json_out:
-        console.print_json(json.dumps(results, default=str))
-        return
+    if IS_LINUX:
+        from . import linux_cleaner
+        for r in linux_cleaner.report_only():
+            console.print(f"  Not touched: {r['name']}, {format_size(r['size'])} -- {r['command']}", markup=False)
 
     if scan:
         console.print("\n[dim]Preview only. Use --run or --all to clean.[/]")
@@ -336,6 +340,9 @@ def _scan_all(progress=None) -> list[dict]:
     touched. ``progress(msg)`` narrates each phase (the CLI spinner, the app's
     funnel). Shared by ``aegis clean`` and the AegisForge app."""
     say = progress or (lambda m: None)
+    if IS_LINUX:         # whole idle caches, last use instead of mtime, never an open file
+        from . import linux_cleaner
+        return linux_cleaner.scan(say)
     results = []
     say("Scanning system junk...")
     results.extend(_scan_system_junk())
@@ -378,6 +385,9 @@ def _clean_paths(paths: list[str], permanent: bool = False, guard: dict = None) 
     ``guard`` (set by the age-based scans) is re-checked per path: minutes can
     pass between the preview and the answer to the prompt."""
     freed = 0
+    if IS_LINUX:         # something may have been opened since the preview
+        from . import linux_cleaner
+        paths = linux_cleaner.still_idle(paths)
     for path in paths:
         try:
             if guard and not _still_old(path, guard):

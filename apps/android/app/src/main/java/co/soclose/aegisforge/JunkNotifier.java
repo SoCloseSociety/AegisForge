@@ -68,6 +68,7 @@ public final class JunkNotifier {
                 .setStyle(new Notification.BigTextStyle().bigText(text))
                 .setCategory(Notification.CATEGORY_RECOMMENDATION)
                 .setOnlyAlertOnce(true)
+                .setTimeoutAfter(60 * 60 * 1000L)   // gone by itself after an hour
                 .setAutoCancel(true)
                 .setContentIntent(pi)
                 .addAction(new Notification.Action.Builder(

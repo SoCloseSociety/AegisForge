@@ -1,0 +1,270 @@
+"""What `aegis clean` offers on Linux. Preview only: this module deletes nothing,
+the shared cleaner moves the paths it returns to the Trash.
+
+Rules, in order of importance:
+
+* OPEN = NEVER OFFERED. The files, mapped libraries and working directories of
+  every process this user can read are collected first; they are checked again
+  right before the clean.
+* AGE is the most recent of mtime, ctime and atime, a stamp in the future being
+  ignored: an unpacked archive keeps old mtimes, a wrong clock writes future
+  ones, and neither says when the file was last used here.
+* A CACHE GOES AS A WHOLE, or not at all: only the folder of an application
+  that touched nothing in it for ``CACHE_DAYS``. Single files taken out of a
+  live cache (uv, browsers, model hubs) corrupt it. Models and browser builds
+  that are slow to fetch again are never offered.
+* BOUNDED: at most ``MAX_ENTRIES`` files and ``MAX_SECONDS`` per category; a
+  folder not walked to the end is not offered.
+* ROOT-OWNED places (apt archives, system journal, core dumps) and the Trash
+  itself are only REPORTED, with the command to run.
+"""
+from __future__ import annotations
+
+import os
+import stat
+import time
+from pathlib import Path
+
+CACHE_DAYS = 30
+THUMB_DAYS = 30
+CRASH_DAYS = 7
+TEMP_DAYS = 3
+MAX_ENTRIES = 300_000
+MAX_SECONDS = 15.0
+
+# Under ~/.cache but not a throw-away cache: big downloads and build inputs.
+KEEP_CACHES = {"huggingface", "torch", "whisper", "ollama", "ms-playwright", "puppeteer", "selenium", "electron",
+               "electron-builder", "cypress", "thumbnails", "keyring", "ibus", "dconf", "gvfs", "doc", "at-spi"}
+_KEEP_SUFFIX = (".lock", ".pid", ".sock")
+FUTURE_SLACK_S = 300
+
+
+def _cache_root() -> Path:
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+
+
+def _data_root() -> Path:
+    return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+
+
+def last_use(st, now: float) -> float:
+    """When the entry was last touched, from the stamps that can be believed.
+    All of them in the future (clock put back) = "now": never old."""
+    ok = [t for t in (st.st_mtime, st.st_ctime, st.st_atime) if t <= now + FUTURE_SLACK_S]
+    return max(ok, default=now)
+
+
+class OpenFiles:
+    """Everything this user's processes hold: (dev, inode) of open and mapped
+    files, and the paths of open files and working directories."""
+
+    def __init__(self, proc: str = "/proc"):
+        self.inodes: set = set()
+        self.paths: set = set()
+        try:
+            pids = [d for d in os.listdir(proc) if d.isdigit()]
+        except OSError:
+            pids = []
+        for pid in pids:
+            base = f"{proc}/{pid}"
+            links = [f"{base}/cwd", f"{base}/exe", f"{base}/root"]
+            try:
+                links += [f"{base}/fd/{n}" for n in os.listdir(f"{base}/fd")]
+            except OSError:
+                continue                      # another user's process, or gone
+            for ln in links:
+                try:
+                    target = os.readlink(ln)
+                    if not target.startswith("/") or target == "/":
+                        continue
+                    self.paths.add(target)
+                    st = os.stat(ln)
+                    self.inodes.add((st.st_dev, st.st_ino))
+                except OSError:
+                    continue
+            try:
+                with open(f"{base}/maps", encoding="utf-8", errors="replace") as fh:
+                    for line in fh:
+                        i = line.find("/")
+                        if i > 0:
+                            self.paths.add(line[i:].rstrip("\n"))
+            except OSError:
+                pass
+        self._dirs = set()
+        for p in self.paths:                  # every ancestor of something in use
+            while len(p) > 1 and p not in self._dirs:
+                self._dirs.add(p)
+                p = os.path.dirname(p)
+
+    def holds(self, path: str, st=None) -> bool:
+        """Is ``path`` open, or does it contain something open?"""
+        return path in self._dirs or (st is not None and (st.st_dev, st.st_ino) in self.inodes)
+
+
+class _Budget:
+    def __init__(self, entries: int = 0, seconds: float = 0.0):
+        self.left = entries or MAX_ENTRIES
+        self.end = time.monotonic() + (seconds or MAX_SECONDS)
+        self.cut = False
+
+    def spend(self) -> bool:
+        self.left -= 1
+        if self.left < 0 or (self.left % 256 == 0 and time.monotonic() > self.end):
+            self.cut = True
+        return not self.cut
+
+
+def _files(top: str, budget: _Budget, skip=lambda path: False):
+    """(path, lstat) of the regular files under ``top``: one device, no symlink."""
+    try:
+        dev = os.lstat(top).st_dev
+    except OSError:
+        return
+    stack = [top]
+    while stack:
+        d = stack.pop()
+        try:
+            with os.scandir(d) as it:
+                for e in it:
+                    if not budget.spend():
+                        return
+                    try:
+                        st = e.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISDIR(st.st_mode):
+                        if st.st_dev == dev and not skip(e.path):
+                            stack.append(e.path)
+                    elif stat.S_ISREG(st.st_mode):
+                        yield e.path, st
+        except OSError:
+            continue
+
+
+def _old_files(tops, days: float, opened: OpenFiles, now: float, match=lambda name: True, skip=lambda path: False):
+    """(size, paths, cut short?) of this user's own files unused for ``days``, not open."""
+    size, paths, budget, uid = 0, [], _Budget(), os.getuid()
+    for top in tops:
+        for path, st in _files(str(top), budget, skip):
+            name = os.path.basename(path)
+            if (st.st_uid == uid and match(name) and not name.lower().endswith(_KEEP_SUFFIX)
+                    and now - last_use(st, now) > days * 86400 and not opened.holds(path, st)):
+                size += st.st_size
+                paths.append(path)
+    return size, paths, budget.cut
+
+
+def idle_caches(opened: OpenFiles, now: float, root: Path | None = None) -> tuple[list[tuple[str, int]], bool]:
+    """[(folder, bytes)] of the application caches nobody used for CACHE_DAYS."""
+    root = root or _cache_root()
+    out, budget, uid = [], _Budget(), os.getuid()
+    try:
+        tops = sorted(e.path for e in os.scandir(root) if e.is_dir(follow_symlinks=False))
+    except OSError:
+        return [], False
+    limit = now - CACHE_DAYS * 86400
+    for top in tops:
+        if os.path.basename(top).lower() in KEEP_CACHES or opened.holds(top):
+            continue
+        size, seen, idle = 0, set(), True
+        for path, st in _files(top, budget):
+            if st.st_uid != uid or last_use(st, now) > limit or opened.holds(path, st):
+                idle = False
+                break
+            if st.st_nlink == 1 or (st.st_dev, st.st_ino) not in seen:
+                seen.add((st.st_dev, st.st_ino))
+                size += st.st_size
+        if budget.cut:
+            break
+        if idle and size:
+            out.append((top, size))
+    return out, budget.cut
+
+
+def _on_tmpfs(path) -> bool:
+    from .linux_vitals import _mounts
+    return _mounts("/").get(str(path), ("", "", ""))[2] == "tmpfs"
+
+
+def scan(say=lambda msg: None, now: float | None = None, temp_dirs=None) -> list[dict]:
+    """The categories `aegis clean` may move to the Trash: {name, size, count, paths}."""
+    now = now or time.time()
+    say("Listing the files in use...")
+    opened = OpenFiles()
+    out = []
+
+    def add(name, size, paths, cut=False):
+        if paths:
+            out.append({"name": name + (" (partial scan)" if cut else ""), "size": size, "count": len(paths),
+                        "paths": paths})
+
+    say("Scanning thumbnails...")
+    size, paths, cut = _old_files([_cache_root() / "thumbnails"], THUMB_DAYS, opened, now,
+                                  match=lambda n: n.endswith(".png"))
+    add(f"Thumbnails (unused for {THUMB_DAYS} days)", size, paths, cut)
+
+    say("Scanning application caches...")
+    caches, cut = idle_caches(opened, now)
+    add(f"Application caches (unused for {CACHE_DAYS} days)", sum(s for _, s in caches), [p for p, _ in caches], cut)
+
+    say("Scanning crash reports...")
+    cfg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    crash = [p for pat in ("*/Crash Reports", "*/Crashpad") for p in cfg.glob(pat)]
+    size, paths, cut = _old_files(crash, CRASH_DAYS, opened, now, match=lambda n: n.endswith((".dmp", ".meta")))
+    s2, p2, c2 = _old_files(["/var/crash"], CRASH_DAYS, opened, now, match=lambda n: n.endswith((".crash", ".upload")))
+    add(f"Crash reports (older than {CRASH_DAYS} days)", size + s2, paths + p2, cut or c2)
+
+    say("Scanning old logs and temporary files...")
+    size, paths, cut = _old_files([Path.home() / ".local/state/log"], CRASH_DAYS, opened, now)
+    add("User Logs (old)", size, paths, cut)
+    if temp_dirs is None:
+        from .platform_compat import temp_dirs as _td
+        temp_dirs = _td()
+    for tmp in temp_dirs:
+        if _on_tmpfs(tmp):
+            continue            # its Trash would be on the same tmpfs: nothing freed, one more inode per file
+        # a folder with anything in use inside is a live working folder: skipped whole
+        size, paths, cut = _old_files([tmp], TEMP_DAYS, opened, now, match=lambda n: not n.startswith("."),
+                                      skip=lambda d, t=str(tmp): (os.path.dirname(d) == t.rstrip("/") and opened.holds(d))
+                                      or os.path.basename(d).startswith("."))
+        add(f"Temporary files in {tmp} (unused for {TEMP_DAYS} days)", size, paths, cut)
+    return out
+
+
+def still_idle(paths: list[str]) -> list[str]:
+    """The previewed paths nothing opened since."""
+    opened = OpenFiles()
+    keep = []
+    for p in paths:
+        try:
+            if not opened.holds(p, os.lstat(p)):
+                keep.append(p)
+        except OSError:
+            continue
+    return keep
+
+
+# ── Reported only: root owns it, or it is the Trash itself ───────────────
+
+def _tree_size(top, suffix: str = "") -> tuple[int, int]:
+    size, n = 0, 0
+    for path, st in _files(str(top), _Budget()):
+        if path.endswith(suffix):
+            size, n = size + st.st_blocks * 512, n + 1
+    return size, n
+
+
+def report_only(root: str = "/") -> list[dict]:
+    """[{name, size, count, command}] -- never touched by `aegis clean`."""
+    r = Path(root)
+    trash = _data_root() / "Trash"
+    out = []
+    for name, top, suffix, cmd in (
+            ("APT package archives", r / "var/cache/apt/archives", ".deb", "sudo apt clean"),
+            ("System + user journal", r / "var/log/journal", ".journal", "sudo journalctl --vacuum-time=14d"),
+            ("Core dumps", r / "var/lib/systemd/coredump", "", "sudo rm /var/lib/systemd/coredump/core.*"),
+            ("Trash", trash / "files", "", "gio trash --empty")):
+        size, n = _tree_size(top, suffix)
+        if n:
+            out.append({"name": name, "size": size, "count": n, "command": cmd})
+    return out

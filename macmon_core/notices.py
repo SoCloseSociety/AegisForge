@@ -6,7 +6,8 @@ reaches the screen is rewritten here:
 * the title says what is happening, the body says what to do, one short sentence each;
 * no pid, no command, no engine word: that detail is one click away in the app;
 * French or English, following the system (``notify_lang`` in sentinel.conf forces one);
-* the AegisForge icon and name on every system, and an urgency the desktop understands.
+* the AegisForge icon and name on every system;
+* it leaves by itself after a few seconds, urgent or not: the app keeps the list of alerts.
 
 ``compose()`` is pure. ``show()`` is best effort: a notification that cannot be displayed must
 never break the sampler that sent it.
@@ -24,6 +25,7 @@ from pathlib import Path
 
 APP = "AegisForge"
 AUMID = "SoClose.AegisForge"          # Windows: the identity a toast is shown under
+SHOW_S = 8                             # seconds on screen
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 _N = r"([\d.,]+)"
 
@@ -49,8 +51,8 @@ _RULES: list[tuple[str, str, str, tuple[str, str], tuple[str, str]]] = [
      ("Memory is almost full", r"\1% used. Close what you no longer use."),
      ("La mémoire est presque pleine", r"\1 % utilisés. Fermez ce qui ne sert plus.")),
     (rf"swap[^|]*\| (?:Swap )?{_N} GB", "normal", "overview",
-     ("Memory is overflowing", r"\1 GB parked on the disk. Restart the heaviest apps."),
-     ("La mémoire déborde", r"\1 Go sont rangés sur le disque. Relancez les applis les plus lourdes.")),
+     ("Memory is overflowing", r"\1 GB had to be set aside. Restart the heaviest apps."),
+     ("La mémoire déborde", r"\1 Go ont dû être mis de côté. Relancez les applis les plus lourdes.")),
     (r"load catastrophe \|.*top CPU: ([^ ,|]+)", "critical", "processes",
      ("The machine is overloaded", r"\1 is using the most. See what can wait."),
      ("La machine est surchargée", r"C'est surtout \1. Voyez ce qui peut attendre.")),
@@ -72,9 +74,27 @@ _RULES: list[tuple[str, str, str, tuple[str, str], tuple[str, str]]] = [
     (r"network saturated", "low", "overview",
      ("The network is saturated", "A transfer is taking the whole line. It will ease off when it ends."),
      ("Le réseau est saturé", "Un transfert prend toute la ligne. Cela passera quand il sera fini.")),
-    (rf"(?i)low disk\W.*?{_N} ?GB free", "critical", "clean",
+    (rf"disk almost full \| (/\S+)[^:]*: {_N} GB free", "critical", "clean",
+     ("A disk is almost full", r"\2 GB left on \1. Free some space with Clean."),
+     ("Un disque est presque plein", r"Il reste \2 Go sur \1. Libérez de la place avec Nettoyer.")),
+    (rf"disk almost full \| .*?{_N} GB free", "critical", "clean",
      ("The disk is almost full", r"\1 GB left. Free some space with Clean."),
      ("Le disque est presque plein", r"Il reste \1 Go. Libérez de la place avec Nettoyer.")),
+    (rf"low disk \| (/\S+)[^:]*: {_N} GB free", "normal", "clean",
+     ("A disk is filling up", r"\2 GB left on \1. Free some space with Clean."),
+     ("Un disque se remplit", r"Il reste \2 Go sur \1. Libérez de la place avec Nettoyer.")),
+    (rf"(?i)low disk\W.*?{_N} ?GB free", "normal", "clean",
+     ("The disk is filling up", r"\1 GB left. Free some space with Clean."),
+     ("Le disque se remplit", r"Il reste \1 Go. Libérez de la place avec Nettoyer.")),
+    (r"no room for new files", "critical", "disk",
+     ("No more files can be created", "Millions of small files fill the disk. Open Disk to find them."),
+     ("Plus aucun fichier ne peut être créé", "Des millions de petits fichiers remplissent le disque. Ouvrez Disque pour les trouver.")),
+    (rf"inodes running out \|.*?{_N}% of the inodes", "normal", "disk",
+     ("Too many small files", r"\1% of the room for files is used. Open Disk to find them."),
+     ("Trop de petits fichiers", r"\1 % de la place pour les fichiers est prise. Ouvrez Disque pour les trouver.")),
+    (r"memory stall", "critical", "processes",
+     ("The machine is short of memory", "Everything is waiting for it. Close the heaviest app."),
+     ("La machine manque de mémoire", "Tout attend après elle. Fermez l'appli la plus lourde.")),
     (r"AI fleet \| (\d+)", "low", "processes",
      ("Many AI sessions are open", r"\1 are open. Close the ones you have finished with."),
      ("Beaucoup de sessions IA ouvertes", r"\1 sont ouvertes. Fermez celles qui sont finies.")),
@@ -248,6 +268,7 @@ try {
   $t=New-Object Windows.UI.Notifications.ToastNotification $x
   $t.Tag=$env:AEGIS_TAG
   $t.Group='aegis'
+  $t.ExpirationTime=[DateTimeOffset]::Now.AddSeconds(60)
   [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:AEGIS_ID).Show($t)
 } catch {
   Add-Type -AssemblyName System.Windows.Forms,System.Drawing
@@ -269,9 +290,15 @@ def _clean(s: str) -> str:
 def toast_xml(n: Notice) -> str:
     ico = icon()
     img = f'<image placement="appLogoOverride" src="{html.escape(Path(ico).as_uri())}"/>' if ico else ""
-    return (f'<toast duration="{"long" if n.urgency == "critical" else "short"}"><visual><binding template="ToastGeneric">'
+    return (f'<toast duration="short"><visual><binding template="ToastGeneric">'
             f"<text>{html.escape(_clean(n.title))}</text><text>{html.escape(_clean(n.body))}</text>{img}</binding></visual>"
             f'<audio {"silent=" + chr(34) + "true" + chr(34) if n.urgency == "low" else "src=" + chr(34) + "ms-winsoundevent:Notification.Default" + chr(34)}/></toast>')
+
+
+def on_screen(urgency: str) -> str:
+    """The urgency given to the desktop. "critical" bubbles stay until they are clicked (freedesktop
+    rule), so it is never sent: nothing may pile up on the screen."""
+    return "low" if urgency == "low" else "normal"
 
 
 def show(n: Notice, os_name: str | None = None, run=subprocess.run) -> bool:
@@ -293,7 +320,8 @@ def show(n: Notice, os_name: str | None = None, run=subprocess.run) -> bool:
                     **no_window(), **opts)
         else:
             # desktops read the body as markup: "<" or "&" in a name must stay text
-            r = run(["notify-send", "-a", APP, "-u", n.urgency, "-i", icon() or "security-high",
+            r = run(["notify-send", "-a", APP, "-u", on_screen(n.urgency), "-t", str(SHOW_S * 1000),
+                     "-i", icon() or "security-high", "-h", "int:transient:1",
                      "-h", "string:desktop-entry:aegisforge", "--", n.title, html.escape(n.body, quote=False)],
                     timeout=5, **opts)
         return getattr(r, "returncode", 1) == 0

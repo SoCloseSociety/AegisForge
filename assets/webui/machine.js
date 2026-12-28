@@ -11,7 +11,7 @@ const mc = { zone: null, picked: false, vitals: {}, health: null, worst: "ok", f
 const MZ_SAY = {
   cpu: { "": "Working comfortably.", amber: "Busy, nothing unusual.", ember: "Working flat out.", bad: "Working flat out." },
   ram: { "": "Plenty of room.", amber: "Filling up.", ember: "Almost full: close what you no longer use.", bad: "Full: the machine will slow down." },
-  swap: { "": "Memory is not overflowing.", amber: "Some memory is parked on the disk.", ember: "A lot of memory is parked on the disk. Restarting heavy apps brings it back.", bad: "A lot of memory is parked on the disk. Restarting heavy apps brings it back." },
+  swap: { "": "Memory is not overflowing.", amber: "Some memory had to be set aside.", ember: "A lot of memory had to be set aside. Restarting heavy apps brings it back.", bad: "A lot of memory had to be set aside. Restarting heavy apps brings it back." },
   disk: { "": "Plenty of free space.", amber: "Getting tight.", ember: "Almost full: free some space.", bad: "Almost full: free some space." },
   shield: { "": "Your machine is healthy.", amber: "A few points deserve a look.", ember: "Several points need fixing.", bad: "Several points need fixing.", wait: "Checking your machine..." },
 };
@@ -35,7 +35,10 @@ function mzValue(z) {
   const id = MZ_VITAL[z], [, unit, , dec] = VITALS[id];
   return [num(mc.vitals[id], z === "cpu" || z === "ram" ? 0 : dec), unit];
 }
-function mzSay(z) { return z === "shield" && !mc.health ? MZ_SAY.shield.wait : MZ_SAY[z][mzTone(z)]; }
+function mzSay(z) {
+  if (z === "swap" && mc.vitals.swap_gb > VITALS.swap_gb[2] / 4 && calmSwap()) return "A lot of memory is set aside, but nothing is waiting for it.";
+  return z === "shield" && !mc.health ? MZ_SAY.shield.wait : MZ_SAY[z][mzTone(z)];
+}
 /** 0..100, how full the part is drawn. */
 function mzLevel(z) {
   const v = mc.vitals;
@@ -85,7 +88,7 @@ function buildMachine() {
     mc.parts[z + "Fill"] = [f, w - 32];
     return mzZone(z, [x, 286, w, 112], label, svg("rect", { class: "m-slot", x: x + 16, y: 326, width: w - 32, height: 22, rx: 7 }), f);
   };
-  s.appendChild(drive("disk", 22, 340, "Disk"));
+  s.appendChild(drive("disk", 22, 340, "Disk free"));
   s.appendChild(drive("swap", 376, 242, "Overflow memory"));
   Object.assign(mc.parts, { fan, arc, arcLen: c, fills });
   show($("machine"), s);
@@ -124,7 +127,7 @@ function paintInspector() {
   show($("inspector"),
     h("div", { class: "in-name" }, MZ_NAME[z]),
     h("div", { class: "in-value " + (t ? "tone-" + t : "") }, v, unit ? h("small", null, unit) : null),
-    z === "disk" ? h("div", { class: "muted" }, mc.vitals.disk_name ? h("span", { class: "raw" }, mc.vitals.disk_name) : "free") : null,
+    z === "disk" ? h("div", { class: "muted" }, mc.vitals.disk_vol ? h("span", { class: "raw" }, mc.vitals.disk_vol) : "free") : null,
     h("p", { class: "in-say" }, mzSay(z)),
     id ? sparkline(history.map((r) => r[id]), t) : null,
     checks.length ? h("ul", { class: "in-list" }, checks.map((c) => h("li", null, h("b", null, c.name), " ", h("span", { class: "muted" }, c.detail)))) : null,
@@ -133,6 +136,7 @@ function paintInspector() {
 function paintVerdict() {
   const sev = overallSeverity(), w = mzWorst(), bad = mzTone(w);
   const top = mc.findings[0];
-  $("verdict").textContent = sev === "ok" ? "Everything is fine." : bad ? mzSay(w) : top ? "Something is changing: see the details below." : "Worth a look.";
+  if (bad && sev !== "ok") show($("verdict"), h("span", null, MZ_NAME[w]), ": ", h("span", null, mzSay(w)));
+  else $("verdict").textContent = sev === "ok" ? "Everything is fine." : top ? "Something is changing: see the details below." : "Worth a look.";
   $("verdict").className = "verdict sev-" + sev;
 }

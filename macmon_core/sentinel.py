@@ -27,7 +27,7 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
-from xml.sax.saxutils import escape as _xml_escape
+from html import escape as _html_escape
 
 import psutil
 from rich.align import Align
@@ -45,6 +45,10 @@ from .platform_compat import (
     IS_LINUX, IS_MAC, IS_WINDOWS, OS_NAME, load_average, no_window, require_os,
     root_disk_path, system_exe,
 )
+
+def _xml_escape(s: str) -> str:
+    return _html_escape(s, quote=False)      # same & < > as xml.sax.saxutils, without importing urllib + http
+
 
 REPO_DIR = Path(__file__).resolve().parent.parent
 # venv interpreter path differs on Windows (.venv/Scripts/python.exe)
@@ -104,7 +108,7 @@ DEFAULTS = {
     "ram_pct": 92.0,
     "proc_cpu": 95.0,
     "rtt_ms": 400.0,
-    "disk_free_gb": 15.0,
+    "disk_free_gb": 15.0,     # (Linux: the system volume; any other one alerts under a tenth of its size at most)
     "ai_fleet": 12,
     "ping_every": 5,          # ping only every Nth sample (spares a metered link)
     "ollama_gb": 2.0,         # warn when idle ollama models hold more than this
@@ -148,6 +152,9 @@ DEFAULTS = {
     "security_every_s": 21600,  # re-run the audit every 6 h (0 = never)
     "security_alert_below": 60, # notify when the score drops under this
 }
+if IS_LINUX:
+    from .linux_vitals import DEFAULTS as _VITALS_DEFAULTS
+    DEFAULTS.update(_VITALS_DEFAULTS)     # volume / inode / memory-stall thresholds
 DEFAULTS.update(_guard.DEFAULTS)   # the guard policy (see guard.py): safe by default
 
 
@@ -289,7 +296,7 @@ def _notify(title: str, msg: str, urgency: str = "normal"):
     """Show an engine alert: notices.py turns it into a plain sentence, in the user's language."""
     cfg = _conf()
     n = notices.compose(title, msg, notices.language(cfg), urgency)
-    if _notify_cmd(cfg, n.title, n.body, n.urgency, n.page):
+    if _notify_cmd(cfg, n.title, n.body, notices.on_screen(n.urgency), n.page):
         return
     # macOS: the applet carries the AegisForge icon and name; osascript is the fallback.
     if IS_MAC and NOTIFIER_APP.exists():
@@ -736,8 +743,39 @@ def _prime_cpu_counters():
     once so the reads after the 0.5 s window carry real values. process_iter
     with the attr already performs the read (as_dict), and swallows a process
     that vanished or is off-limits meanwhile."""
+    if aegis.prime():          # Linux: /proc read directly
+        return
     for _ in psutil.process_iter(["cpu_percent"]):
         pass
+
+
+def _linux_vitals(cfg: dict, astate: dict) -> dict:
+    """Linux only: ``{"rec": sample fields, "psi": ..., "swap": ...}`` -- every
+    real volume with its inodes, memory stall and zram. {} elsewhere or on error."""
+    if not IS_LINUX:
+        return {}
+    try:
+        from . import linux_vitals as lv
+        vols = lv.volumes()
+        astate["_vol_low"] = low = lv.low_volumes(vols, cfg, astate.get("_vol_low"))
+        pressure, sw = lv.psi(), lv.swap_info()
+        rec = lv.record(vols, low)
+        if pressure:
+            rec["psi"] = {"mem_some": pressure.get("memory", {}).get("some"), "mem_full": pressure.get("memory", {}).get("full"),
+                          "io_full": pressure.get("io", {}).get("full"), "cpu_some": pressure.get("cpu", {}).get("some")}
+        if sw["zram_gb"]:
+            rec["zram"] = [sw["zram_gb"], sw["zram_ram_gb"]]
+        return {"rec": rec, "psi": pressure, "swap": sw}
+    except Exception:
+        return {}
+
+
+def _swap_alert(sw, cfg: dict, lin: dict) -> bool:
+    limit = cfg["swap_used_gb"]
+    if not lin:
+        return sw.used / 1e9 > limit
+    from . import linux_vitals as lv
+    return lv.swap_is_a_problem(sw.used / 1e9, getattr(sw, "percent", 0.0), limit, lin["psi"], lin["swap"], cfg)
 
 
 def run_sample():
@@ -771,6 +809,7 @@ def run_sample():
     # table. Needs the persisted state, so it is read here.
     astate = _read_json(ASTATE, {})
     forge = aegis.observe(astate, cfg, table)
+    lin = _linux_vitals(cfg, astate)
 
     rec = {
         "ts": now, "cpu": round(cpu, 1), "ram": round(vm.percent, 1),
@@ -781,6 +820,8 @@ def run_sample():
         "ollama_gb": oll["gb"], "vm_gb": vmst["gb"],
     }
     rec.update(forge["record"])
+    if lin:
+        rec.update(lin["rec"], swap_total_gb=round(getattr(sw, "total", 0) / 1e9, 1))
     _rotate()
     with open(METRICS, "a") as f:
         f.write(json.dumps(rec) + "\n")
@@ -789,7 +830,7 @@ def run_sample():
     fleet_total = fleet["claude"][0] + fleet["codex"][0]
     vm_owner = f" ({vmst['owner']})" if vmst.get("owner") else ""
     checks = [
-        ("swap", sw.used / 1e9 > cfg["swap_used_gb"], f"{ALERT_TITLE}: high swap",
+        ("swap", _swap_alert(sw, cfg, lin), f"{ALERT_TITLE}: high swap",
          f"Swap {sw.used/1e9:.1f} GB -- restart or close some apps.", 3600),
         ("ram", vm.percent > cfg["ram_pct"], f"{ALERT_TITLE}: memory pressure",
          f"RAM {vm.percent:.0f}% used.", 1800),
@@ -797,7 +838,8 @@ def run_sample():
          f"{tname} is at {tcpu:.0f}% CPU.", 900),
         ("net", rtt is not None and rtt > cfg["rtt_ms"], f"{ALERT_TITLE}: network saturated",
          f"Latency {rtt or 0:.0f} ms -- a transfer is monopolizing the link.", 1800),
-        ("disk", du.free / 1e9 < cfg["disk_free_gb"], f"{ALERT_TITLE}: low disk",
+        # Linux: aegis.detect_volumes covers every volume (space and inodes)
+        ("disk", "vols" not in rec and du.free / 1e9 < cfg["disk_free_gb"], f"{ALERT_TITLE}: low disk",
          f"{du.free/1e9:.0f} GB free -- run 'aegis sentinel --force-clean'.", 3600),
         ("fleet", fleet_total > cfg["ai_fleet"], f"{ALERT_TITLE}: AI fleet",
          f"{fleet_total} AI sessions open (claude+codex).", 7200),
@@ -922,6 +964,9 @@ def _guard_log_tail(n: int = 200) -> list[dict]:
     return rows
 
 
+_BASE_VITALS = ("cpu", "ram", "swap_gb", "load1", "disk_free_gb")
+
+
 def _write_status(rec: dict, gsum, sec: dict, fired: list, now: int):
     """status.json: what a widget or an app shows without re-measuring
     (atomic replace, so a reader never sees half a file)."""
@@ -935,7 +980,8 @@ def _write_status(rec: dict, gsum, sec: dict, fired: list, now: int):
         except Exception:
             last = None
     snap = {"v": 1, "ts": now, "platform": OS_NAME,
-            "vitals": {k: rec.get(k) for k in ("cpu", "ram", "swap_gb", "load1", "disk_free_gb")},
+            "vitals": {k: rec.get(k) for k in ("cpu", "ram", "swap_gb", "load1", "disk_free_gb", "disk_vol", "disk_pct",
+                                                "vols", "vol_low", "psi", "zram") if k in rec or k in _BASE_VITALS},
             "guard": gsum, "security": {k: sec.get(k) for k in ("at", "score", "coverage", "fails", "warns")}
             if sec else None, "last_alert": last}
     try:
@@ -1046,19 +1092,24 @@ def _stat(label, value, pct, warn=70, crit=88):
     return t
 
 
-_FLAG = {"swap_trend": "SWAP↑", "ram_trend": "RAM↑", "load": "LOAD", "leaks": "LEAKS", "swarm": "SWARM"}
+_FLAG = {"swap_trend": "SWAP↑", "ram_trend": "RAM↑", "load": "LOAD", "leaks": "LEAKS", "swarm": "SWARM",
+         "stall": "MEM STALL", "disk": "DISK", "inodes": "INODES"}
 
 
 def _verdict(latest, findings=()):
     if not latest:
         return Text("NO DATA -- sentinel not yet reporting", style=RED)
     flags = []
-    if latest["swap_gb"] > 6: flags.append(("SWAP", RED))
+    psi = latest.get("psi")
+    # with PSI in the row, a big idle swap is not an alert (the stall finding is)
+    if latest["swap_gb"] > 6 and (not isinstance(psi, dict) or (psi.get("mem_full") or 0) >= 5
+                                  or (psi.get("mem_some") or 0) >= 20):
+        flags.append(("SWAP", RED))
     if latest["ram"] > 90: flags.append(("RAM", RED))
     elif latest["ram"] > 80: flags.append(("RAM", AMBER))
     if latest["top"][1] > 90: flags.append((f"PROC:{latest['top'][0]}", RED))
     if latest.get("rtt") and latest["rtt"] > 300: flags.append(("NET", RED))
-    if latest["disk_free_gb"] < 15: flags.append(("DISK", RED))
+    if latest["disk_free_gb"] < 15 and "vols" not in latest: flags.append(("DISK", RED))
     fleet = latest["claude"][0] + latest["codex"][0]
     if fleet > 12: flags.append((f"AI:{fleet}", AMBER))
     seen = set()
@@ -1163,7 +1214,7 @@ def _snapshot_panel():
     label = f"bold {TEXT}"
     right = Table.grid(padding=(0, 1))
     right.add_row(Text("LOAD", style=label), Text(f"{latest['load1']:.2f}", style=GREEN if latest['load1'] < 8 else AMBER))
-    right.add_row(Text("DISK", style=label), Text(f"{latest['disk_free_gb']:.0f}G free", style=GREEN if latest['disk_free_gb'] > 30 else AMBER))
+    right.add_row(Text("DISK", style=label), Text(f"{latest['disk_free_gb']:.0f}G free" + (f" {latest['disk_vol']}" if latest.get("disk_vol") else ""), style=GREEN if latest['disk_free_gb'] > 30 else AMBER))
     rtt = latest.get("rtt")
     rtt_col = DIM if rtt is None else (GREEN if rtt < 120 else AMBER if rtt < 300 else RED)
     right.add_row(Text("NET", style=label), Text(f"{rtt:.0f}ms" if rtt else "--", style=rtt_col))

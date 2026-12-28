@@ -231,12 +231,18 @@ document.addEventListener("keydown", (e) => {
 // ── vitals + sparklines (top bar + overview) ────────────────────────────
 const CORES = navigator.hardwareConcurrency || 8;
 const VITALS = { cpu: ["CPU", "%", 100, 1], ram: ["RAM", "%", 100, 1], swap_gb: ["Swap", "GB", 32, 1], load1: ["Load", "", 2 * CORES, 1], disk_free_gb: ["Disk free", "GB", 512, 0] };
+// Linux tells how long programs really waited for memory (psi): a big overflow nobody waits for is not a problem
+function calmSwap() { const p = mc.vitals.psi; return !!p && (p.mem_full || 0) < 5 && (p.mem_some || 0) < 20; }
+// ... and which volumes are low (vol_low: 1 low, 2 critical), whatever their size
+function volLevel() { const l = mc.vitals.vol_low; return Array.isArray(l) ? l.reduce((a, x) => Math.max(a, x[2] || 0), 0) : null; }
 function tone(id, v) {
   v = Number(v) || 0;
+  if (id === "swap_gb" && calmSwap()) return "";
   if (id === "swap_gb") return v > 16 ? "bad" : v > 8 ? "ember" : v > 4 ? "amber" : "";
   if (id === "ram") return v > 92 ? "bad" : v > 85 ? "ember" : v > 72 ? "amber" : "";
   if (id === "cpu") return v > 90 ? "ember" : v > 70 ? "amber" : "";
   if (id === "load1") return v > 2 * CORES ? "ember" : v > CORES ? "amber" : "";
+  if (id === "disk_free_gb" && volLevel() != null) return ["", "amber", "bad"][volLevel()] || "";
   if (id === "disk_free_gb") return v < 5 ? "bad" : v < 15 ? "amber" : "";
   return "";
 }
@@ -280,13 +286,15 @@ function renderVitals(vitals) {
 function findingNode(f) { return h("div", { class: "finding sev-" + f.severity }, h("span", { class: "lvl" }, f.severity), h("span", { class: "tx" }, f.text)); }
 // An alert in plain words; the engine's own line stays one click away.
 const ALERT_SAY = [
-  [/^swap/, "swap", "Memory is overflowing onto the disk", "Restart the heaviest apps to get it back."],
+  [/^swap/, "swap", "Memory is overflowing", "Restart the heaviest apps to get it back."],
   [/^ram/, "cpu", "Memory is almost full", "Close what you no longer use."],
   [/^load/, "pulse", "The machine is overloaded", "See which process is using it."],
   [/^proc/, "cpu", "A process is running flat out", "See which one in Processes."],
   [/^swarm/, "alert", "A program keeps opening copies of itself", "Stop the one that starts them if you did not mean it."],
   [/^leaks|^auto_reap/, "trash", "Forgotten processes are still running", "Nothing was stopped without your say."],
-  [/^disk|^inode/, "disk", "The disk is almost full", "Free some space with Clean."],
+  [/^inode/, "disk", "Too many small files", "Open Disk to find them."],
+  [/^stall/, "alert", "The machine is short of memory", "Close the heaviest app."],
+  [/^disk/, "disk", "The disk is almost full", "Free some space with Clean."],
   [/^net/, "globe", "The network is saturated", "A transfer is taking the whole line."],
   [/^ollama/, "box", "An idle AI model is holding memory", "It can be unloaded, it reloads on demand."],
   [/^vm/, "box", "A virtual machine is holding memory", "Stop it if you are not using it."],

@@ -10,7 +10,7 @@ import psutil
 from rich.panel import Panel
 from rich.table import Table
 
-from .platform_compat import IS_LINUX, IS_MAC, IS_WINDOWS, load_average, root_disk_path
+from .platform_compat import IS_LINUX, IS_MAC, IS_WINDOWS, load_average, root_disk_path, tightest_disk_path
 from .utils import (
     console,
     dir_size,
@@ -98,6 +98,14 @@ def _run_all_checks() -> list[dict]:
         "value": swap_pct,
     })
 
+    # Linux: with PSI the kernel says whether that swap costs anything
+    if IS_LINUX:
+        try:
+            from . import linux_vitals
+            checks[-1] = linux_vitals.swap_row(swap.used, swap.total) or checks[-1]
+        except Exception:
+            pass
+
     # Disk space
     disk = psutil.disk_usage(root_disk_path())
     disk_free_gb = disk.free / (1024**3)
@@ -108,6 +116,12 @@ def _run_all_checks() -> list[dict]:
         "fix_hint": "Run `aegis clean --all` or `aegis gc --all`",
         "value": disk_free_gb,
     })
+    if IS_LINUX:      # every volume once, by name, with its inodes
+        try:
+            from . import linux_vitals
+            checks[-1:] = linux_vitals.health_rows(linux_vitals.volumes()) or checks[-1:]
+        except Exception:
+            pass
 
     # CPU load
     load1, load5, load15 = load_average()
@@ -445,14 +459,15 @@ def run_report(full: bool = False, tail: bool = False, save: bool = False):
     console.print(Panel("[bold]Session Report[/]", border_style="cyan"))
     cpu_pct = psutil.cpu_percent(interval=0.5)
     mem = psutil.virtual_memory()
-    disk = psutil.disk_usage(root_disk_path())
+    disk_path = tightest_disk_path()
+    disk = psutil.disk_usage(disk_path)
 
     table = Table(box=None)
     table.add_column("Metric", style="cyan")
     table.add_column("Value")
     table.add_row("CPU", f"{cpu_pct:.1f}%")
     table.add_row("RAM", f"{mem.percent:.1f}% ({format_size(mem.used)})")
-    table.add_row("Disk", f"{format_size(disk.free)} free")
+    table.add_row("Disk", f"{format_size(disk.free)} free" + (f" on {disk_path}" if IS_LINUX else ""))
     table.add_row("Uptime", f"{(time.time() - psutil.boot_time()) / 3600:.1f} hours")
     console.print(table)
 

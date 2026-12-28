@@ -289,6 +289,8 @@ def installed_apps(h: Host | None = None) -> list[dict]:
 def leftovers(name: str, flatpak_id: str = "", h: Host | None = None) -> list[str]:
     h = h or Host()
     home = _home(h)
+    if not name or name in (".", "..") or "/" in name:      # never a path outside the app's own folder
+        return []
     cands = [os.path.join(home, ".config", name), os.path.join(home, ".cache", name),
              os.path.join(home, ".local/share", name)]
     if flatpak_id:
@@ -326,6 +328,15 @@ def run_uninstaller(app_name=None, scan_only=False, list_apps=False, permanent=F
     q = app_name.lower()
     found = [a for a in apps if q in (a["id"].lower(), a["name"].lower())] or \
             [a for a in apps if q in a["id"].lower() or q in a["name"].lower()]
+    if not found and not h.which(q):         # removed already: what is left behind is all there is to offer
+        left = leftovers(q, "", h)
+        if left:
+            console.print(f"[bold]{app_name}[/] is not installed; {len(left)} leftover(s)")
+            for p in left:
+                console.print(f"  leftover: {p}", markup=False)
+            if not scan_only and (force_yes or confirm_action("Move them to the Trash?")):
+                _trash_leftovers(left, permanent, console)
+            return
     if len(found) != 1:
         console.print(f"[yellow]{len(found)} install(s) match {app_name!r}[/]")
         for a in found[:10]:
@@ -341,11 +352,22 @@ def run_uninstaller(app_name=None, scan_only=False, list_apps=False, permanent=F
         console.print(f"  leftover: {p}", markup=False)
     if scan_only:
         return
+    if not plan["run"]:
+        # the app is still installed: trashing its settings now would only reset it
+        if left:
+            console.print(f"  Leftovers kept while it is installed: after the removal, run `aegis uninstall {a['name']}` again.",
+                          markup=False)
+        return
     if not force_yes and not confirm_action("Proceed?"):
         return
-    if plan["run"]:
-        rc, out, err = h.cmd(plan["run"])
-        console.print("  " + ("removed" if rc == 0 else f"failed: {(err or out).strip()[:200]}"), markup=False)
+    rc, out, err = h.cmd(plan["run"])
+    console.print("  " + ("removed" if rc == 0 else f"failed: {(err or out).strip()[:200]}"), markup=False)
+    if rc != 0:
+        return
+    _trash_leftovers(left, permanent, console)
+
+
+def _trash_leftovers(left: list[str], permanent: bool, console):
     from .uninstaller import _trash_or_rm
     from pathlib import Path
     for p in left:
@@ -415,37 +437,6 @@ def health_checks(h: Host | None = None) -> list[dict]:
         checks.append({"name": "OOM Kills (since boot)", "status": "warn" if n else "pass",
                        "detail": f"{n} process(es) killed by the out-of-memory killer",
                        "fix_hint": "`journalctl -k | grep -i oom` shows which; add swap or RAM", "value": n})
-    seen_dev = set()
-    st_root = h.stat("/")
-    if st_root:
-        seen_dev.add(st_root.st_dev)
-    # owner 19/12 : TOUS les volumes reels (un /data SATA, un /srv/nvme LUKS, un disque USB), plus seulement /home et
-    # /persist ; dedoublonnes par peripherique (st_dev), /boot et les pseudo-systemes exclus.
-    real_fs = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "zfs", "exfat", "ntfs", "ntfs3", "vfat", "fuseblk"}
-    points = ["/home", "/persist"]
-    for line in (h.read("/proc/mounts") or "").splitlines():
-        parts = line.split()
-        if len(parts) >= 3 and parts[2] in real_fs:
-            mp0 = parts[1].replace("\\040", " ")
-            if not mp0.startswith(("/boot", "/snap", "/var/lib/docker")) and mp0 not in points:
-                points.append(mp0)
-    for mp in points:
-        st = h.stat(mp)
-        if not st or st.st_dev in seen_dev:
-            continue
-        seen_dev.add(st.st_dev)
-        try:
-            vfs = os.statvfs(h.p(mp))
-        except OSError:
-            continue
-        total, free = vfs.f_blocks * vfs.f_frsize, vfs.f_bavail * vfs.f_frsize
-        if not total:
-            continue
-        gb, pct = free / 1024 ** 3, 100.0 * free / total
-        checks.append({"name": f"Disk Free {mp}", "status": "fail" if gb < 2 or pct < 5 else
-                       "warn" if gb < 10 or pct < 15 else "pass",
-                       "detail": f"{gb:.1f} GB free ({100 - pct:.0f}% used)",
-                       "fix_hint": "Run `aegis clean --all` or `aegis bigfiles " + mp + "`", "value": gb})
     temps = hwmon_temps(h)
     if temps:
         worst = sorted(temps, key=lambda t: ({"fail": 0, "warn": 1, "pass": 2}[_temp_status(t)], -t["c"]))[0]
