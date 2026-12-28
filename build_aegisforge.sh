@@ -111,7 +111,9 @@ done
 
 # 5. Ad-hoc codesign (no Apple Dev ID here; enough to launch locally).
 say "Ad-hoc codesign"
-codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$APP" 2>/dev/null || true
+# A failure here is fatal: step 3b changed the bundle after PyInstaller signed
+# it, and Apple Silicon refuses to launch a bundle whose signature is broken.
+codesign --force --deep --sign - --identifier "$BUNDLE_ID" "$APP"
 
 say "Built: $APP"
 say "Launch: open '$APP'   (a native AegisForge window opens)"

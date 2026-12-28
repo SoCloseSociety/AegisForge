@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -23,8 +24,11 @@ from .utils import (
     console,
     dir_size,
     format_size,
+    disk_bytes,
     get_db,
     log_action,
+    prune_dataless,
+    removal_blocker,
     run_cmd,
     safe_stat,
 )
@@ -42,6 +46,10 @@ def _trash_or_rm(path: Path, permanent: bool = False) -> bool:
     SKIPPED (never silently escalated to permanent deletion).
     """
     try:
+        blocker = removal_blocker(path)
+        if blocker:
+            console.print(f"[yellow]  Skipped (refused, {blocker}): {path}[/]")
+            return False
         if permanent:
             if path.is_dir() and not path.is_symlink():
                 shutil.rmtree(path)
@@ -49,10 +57,13 @@ def _trash_or_rm(path: Path, permanent: bool = False) -> bool:
                 path.unlink(missing_ok=True)
             # Honor the contract in this function's docstring: True only when
             # the path is actually gone, never an unverified success.
-            return not path.exists()
+            return not os.path.lexists(path)
         if send2trash:
             try:
                 send2trash(str(path))
+                if os.path.lexists(path):
+                    console.print(f"[yellow]  Skipped (still there after the move to Trash): {path}[/]")
+                    return False
                 return True
             except Exception as e:
                 console.print(f"[yellow]  Skipped (Trash unavailable): {path} -- {e}[/]")
@@ -115,9 +126,10 @@ BROWSER_PROCESS_NAMES = {
 }
 
 SAFARI_EXTRA = {
+    # NOT ~/Library/WebKit/com.apple.Safari: that is WebsiteData (LocalStorage,
+    # IndexedDB) -- site logins and offline data, not a cache.
     "cache": [
         Path.home() / "Library/Caches/com.apple.Safari",
-        Path.home() / "Library/WebKit/com.apple.Safari",
     ],
 }
 
@@ -156,10 +168,14 @@ APP_CLEANERS = {
     "vscode_obsolete": {
         "name": "VSCode Obsolete Extensions",
         "path": Path.home() / ".vscode/extensions/.obsolete",
+        # The list of extensions VS Code must NOT load any more: without it an
+        # uninstalled or superseded extension comes back.
+        "risky": True,
     },
     "cursor_obsolete": {
         "name": "Cursor Obsolete",
         "path": Path.home() / ".cursor/extensions/.obsolete",
+        "risky": True,  # same file as VS Code's
     },
     "slack_cache": {
         "name": "Slack Cache",
@@ -198,8 +214,9 @@ APP_CLEANERS = {
         "risky": True,
     },
     "zoom_cache": {
-        "name": "Zoom Cache",
+        "name": "Zoom Local Data",
         "path": Path.home() / "Library/Application Support/zoom.us/data",
+        "risky": True,  # local databases (account, chats, meetings), not a cache
     },
 }
 
@@ -320,23 +337,52 @@ def _scan_all(progress=None) -> list[dict]:
     say("Scanning app caches...")
     results.extend(_scan_app_caches())
     say("Scanning user caches...")
-    results.extend(_scan_user_caches())
+    # ~/Library/Caches also holds the browser / app caches listed above: do not
+    # promise the same bytes twice.
+    results.extend(_scan_user_caches({p for r in results for p in r["paths"]}))
     return results
 
 
-def _clean_paths(paths: list[str], permanent: bool = False) -> int:
-    """Delete each path, returning the number of bytes actually freed."""
+def _last_change(st) -> float:
+    """When a temp file last changed in ANY way. mtime alone lies: `tar -x`,
+    `cp -p` or a download restore the ORIGINAL date, so a file extracted a
+    second ago can carry a 2019 mtime. ctime is set by the kernel. A mtime in
+    the future wins the max(), so it never counts as old."""
+    return max(st.st_mtime, st.st_ctime)
+
+
+def _still_old(path: str, guard: dict) -> bool:
+    """Re-check a previewed file right before it is removed: still a regular
+    file, still old, and still reached inside the folder that was scanned (a
+    parent swapped for a symlink would lead somewhere else)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    age = _last_change(st) if guard.get("strict") else st.st_mtime
+    if not stat.S_ISREG(st.st_mode) or not age < guard["older_than"]:
+        return False
+    root = os.path.realpath(guard["root"]).rstrip(os.sep) + os.sep
+    return (os.path.realpath(os.path.dirname(path)).rstrip(os.sep) + os.sep).startswith(root)
+
+
+def _clean_paths(paths: list[str], permanent: bool = False, guard: dict = None) -> int:
+    """Delete each path, returning the number of bytes actually freed.
+    ``guard`` (set by the age-based scans) is re-checked per path: minutes can
+    pass between the preview and the answer to the prompt."""
     freed = 0
     for path in paths:
         try:
+            if guard and not _still_old(path, guard):
+                continue
             p = Path(path)
             if not p.exists():
                 continue
             if p.is_dir() and not p.is_symlink():
                 size = dir_size(p)
             else:
-                st = safe_stat(p)
-                size = st.st_size if st else 0
+                st = os.lstat(p)
+                size = disk_bytes(st)
             if _trash_or_rm(p, permanent):
                 freed += size
         except (OSError, PermissionError) as e:
@@ -349,19 +395,23 @@ def _execute_clean(results: list[dict], permanent: bool = False) -> int:
     Returns the bytes actually freed."""
     total_freed = 0
     for r in results:
-        total_freed += _clean_paths(r.get("paths", []), permanent)
+        total_freed += _clean_paths(r.get("paths", []), permanent, r.get("guard"))
 
     console.print(f"\n[green bold]Cleaned ~{format_size(total_freed)}[/]")
     log_action("clean", f"freed ~{format_size(total_freed)}")
+    _record_clean(sum(r["size"] for r in results), total_freed)
+    return total_freed
 
+
+def _record_clean(total: int, freed: int):
+    """One scan_history row: what "Last Full Clean" and the weekly reminder read."""
     db = get_db()
     db.execute(
         "INSERT INTO scan_history (scan_type, total_size, freed_size) VALUES (?, ?, ?)",
-        ("clean", sum(r["size"] for r in results), total_freed),
+        ("clean", total, freed),
     )
     db.commit()
     db.close()
-    return total_freed
 
 
 def _interactive_clean(results: list[dict], permanent: bool = False, force_yes: bool = False):
@@ -370,12 +420,14 @@ def _interactive_clean(results: list[dict], permanent: bool = False, force_yes: 
         if r["size"] == 0:
             continue
         if confirm_action(f"  Clean {r['name']} ({format_size(r['size'])})?", force_yes=force_yes):
-            freed = _clean_paths(r.get("paths", []), permanent)
+            freed = _clean_paths(r.get("paths", []), permanent, r.get("guard"))
             total_freed += freed
             console.print(f"  [green]Cleaned {r['name']} ({format_size(freed)})[/]")
 
     console.print(f"\n[green bold]Total freed: ~{format_size(total_freed)}[/]")
     log_action("clean_interactive", f"freed ~{format_size(total_freed)}")
+    if total_freed > 0:
+        _record_clean(sum(r["size"] for r in results), total_freed)
 
 
 # ── System Junk Scanner ──────────────────────────────────────────────────
@@ -390,8 +442,11 @@ def _scan_system_junk() -> list[dict]:
     # + /var/log). On Windows it is empty, so this category is skipped cleanly.
     for log_dir in log_dirs():
         if log_dir.exists():
-            size, count, paths = _scan_old_files(log_dir, cutoff)
-            results.append({"name": "User Logs (old)", "size": size, "count": count, "paths": paths})
+            # macOS keeps crash reports inside ~/Library/Logs; they have their
+            # own category below and must not be counted in both.
+            size, count, paths = _scan_old_files(log_dir, cutoff, skip={str(log_dir / "DiagnosticReports")})
+            results.append({"name": "User Logs (old)", "size": size, "count": count, "paths": paths,
+                            "guard": {"root": str(log_dir), "older_than": cutoff}})
 
     # Crash reports (individual files only; skip root-owned system dir when not
     # writable). These are macOS paths -- they simply do not exist elsewhere.
@@ -407,9 +462,10 @@ def _scan_system_junk() -> list[dict]:
     # is per-OS: macOS TMPDIR + /private/tmp, Linux /tmp, Windows TEMP/TMP.
     three_days_ago = time.time() - 3 * 86400
     for tmppath in temp_dirs():
-        size, count, paths = _scan_old_files(tmppath, three_days_ago)
+        size, count, paths = _scan_old_files(tmppath, three_days_ago, strict=True)
         name = "System Temp (old)" if str(tmppath) in ("/private/tmp", "/tmp") else "User Temp Files"
-        results.append({"name": name, "size": size, "count": count, "paths": paths})
+        results.append({"name": name, "size": size, "count": count, "paths": paths,
+                        "guard": {"root": str(tmppath), "older_than": three_days_ago, "strict": True}})
 
     return results
 
@@ -426,13 +482,19 @@ def _is_protected_temp_file(f: Path) -> bool:
     return _is_protected_temp_name(f.name)
 
 
-def _regular_files(directory: Path):
+def _regular_files(directory: Path, skip: set = frozenset()):
     """(path, lstat) for every regular file under ``directory`` -- one
     ``lstat`` per entry instead of ``rglob`` + ``is_file`` + ``is_symlink`` +
     ``stat`` (three stat calls). Symlinks are neither followed nor yielded;
-    unreadable subtrees are skipped, like ``rglob`` did."""
+    unreadable subtrees are skipped, like ``rglob`` did. Another volume mounted
+    below (``hdiutil attach -mountrandom /tmp``, sshfs in /tmp) is never
+    entered: its old files are somebody's data, not our temp files."""
     try:
-        for root, _dirs, files in os.walk(directory):
+        dev = os.stat(directory).st_dev
+        for root, dirs, files in os.walk(directory):
+            dirs[:] = [d for d in dirs if os.path.join(root, d) not in skip
+                       and _same_volume(os.path.join(root, d), dev)]
+            prune_dataless(root, dirs)
             for fname in files:
                 full = os.path.join(root, fname)
                 try:
@@ -445,15 +507,25 @@ def _regular_files(directory: Path):
         return
 
 
-def _scan_old_files(directory: Path, cutoff: float) -> tuple[int, int, list[str]]:
+def _same_volume(path: str, dev: int) -> bool:
+    try:
+        return os.lstat(path).st_dev == dev
+    except OSError:
+        return False
+
+
+def _scan_old_files(directory: Path, cutoff: float, strict: bool = False,
+                    skip: set = frozenset()) -> tuple[int, int, list[str]]:
+    """Files last modified before ``cutoff``. ``strict`` (temp folders) also
+    requires the ctime to be that old, see ``_last_change``."""
     total_size = 0
     count = 0
     paths = []
-    for full, st in _regular_files(directory):
+    for full, st in _regular_files(directory, skip):
         if _is_protected_temp_name(os.path.basename(full)):
             continue
-        if st.st_mtime < cutoff:
-            total_size += st.st_size
+        if (_last_change(st) if strict else st.st_mtime) < cutoff:
+            total_size += disk_bytes(st)
             count += 1
             paths.append(full)
     return total_size, count, paths
@@ -465,7 +537,7 @@ def _scan_dir_all(directory: Path) -> tuple[int, int, list[str]]:
     count = 0
     paths = []
     for full, st in _regular_files(directory):
-        total_size += st.st_size
+        total_size += disk_bytes(st)
         count += 1
         paths.append(full)
     return total_size, count, paths
@@ -533,7 +605,7 @@ def _scan_all_browsers() -> list[dict]:
             s = dir_size(cache_path)
             if s > 0:
                 results.append({
-                    "name": "Safari Cache/WebKit",
+                    "name": "Safari Cache",
                     "size": s,
                     "count": 1,
                     "paths": [str(cache_path)],
@@ -690,7 +762,10 @@ def _scan_app_caches() -> list[dict]:
 
 # ── User Cache Scanner ───────────────────────────────────────────────────
 
-def _scan_user_caches() -> list[dict]:
+def _scan_user_caches(already: set = frozenset()) -> list[dict]:
+    """The 20 biggest cache folders. ``already``: paths another category lists;
+    those are left out, and their size is taken off a folder containing them
+    (Google/ contains Google/Chrome)."""
     results = []
 
     # cache_dirs() is per-OS: macOS ~/Library/Caches; Windows INetCache only
@@ -702,9 +777,12 @@ def _scan_user_caches() -> list[dict]:
             continue
         try:
             for d in cache_root.iterdir():
-                if d.is_dir():
+                if d.is_dir() and not d.is_symlink():
+                    if str(d) in already:
+                        continue
                     try:
-                        s = dir_size(d)
+                        s = dir_size(d) - sum(dir_size(Path(p)) for p in already
+                                              if p.startswith(str(d) + os.sep))
                         entries.append((d, s))
                     except (OSError, PermissionError):
                         pass
@@ -750,10 +828,11 @@ def _clean_module(module_name: str, scan_only: bool = False, permanent: bool = F
                 console.print(f"[green]Cleaned {info['name']} ({format_size(s)})[/]")
                 log_action("clean_module", f"{module_name} freed {format_size(s)}")
     elif module_name == "xcode":
-        for key in ["xcode_derived", "xcode_archives", "xcode_device_support", "sim_caches"]:
+        for key in ["xcode_derived", "xcode_device_support", "sim_caches"]:
             _clean_module(key, scan_only, permanent, force_yes)
+        console.print("[dim]Xcode Archives (release dSYMs) are not included: use --module xcode_archives.[/]")
     elif module_name == "vscode":
-        for key in ["vscode_vsix", "vscode_logs", "vscode_cached", "vscode_obsolete"]:
+        for key in ["vscode_vsix", "vscode_logs", "vscode_cached"]:
             _clean_module(key, scan_only, permanent, force_yes)
     else:
         console.print(f"[yellow]Unknown module: {module_name}[/]")
@@ -784,6 +863,11 @@ _RECENT_SFL_PREFIXES = (
 )
 
 
+def is_sfl(name: str) -> bool:
+    """A sharedfilelist file, whatever the format version (.sfl2, .sfl3, .sfl4 ...)."""
+    return re.fullmatch(r"\.sfl\d*", os.path.splitext(name)[1]) is not None
+
+
 def _clean_recent_items(force_yes: bool = False):
     if not IS_MAC:
         console.print("[yellow]Clearing recent items requires macOS.[/]")
@@ -794,7 +878,7 @@ def _clean_recent_items(force_yes: bool = False):
     cleared = 0
     if _SHAREDFILELIST_DIR.exists():
         for f in _SHAREDFILELIST_DIR.iterdir():
-            if f.is_file() and f.name.startswith(_RECENT_SFL_PREFIXES) and f.suffix in (".sfl2", ".sfl3"):
+            if f.is_file() and f.name.startswith(_RECENT_SFL_PREFIXES) and is_sfl(f.name):
                 if _trash_or_rm(f):
                     cleared += 1
                     console.print(f"  [green]Cleared {f.name}[/]")
@@ -860,8 +944,9 @@ def _setup_schedule():
         run_cmd(["launchctl", "unload", str(plist_path)])
     plist_path.write_text(plist_content)
     out, err, rc = run_cmd(["launchctl", "load", str(plist_path)])
-    if rc != 0:
-        console.print(f"[red]launchctl load failed: {err.strip()}[/]")
+    # The legacy `load` exits 0 even when it failed ("Load failed: 5: ...").
+    if rc != 0 or "load failed" in (out + err).lower():
+        console.print(f"[red]launchctl load failed: {(err or out).strip()}[/]")
         return
     console.print("[green]Auto-clean scheduled (weekly Sunday 3AM)[/]")
     console.print(f"[dim]Plist: {plist_path}[/]")

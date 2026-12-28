@@ -5,7 +5,7 @@ import os
 import signal
 import sys
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import psutil
 from rich.panel import Panel
@@ -77,6 +77,16 @@ def _is_macmon_process(pid: int) -> bool:
                for part in cmdline)
 
 
+def _started_before_pid_file(pid: int) -> bool:
+    """The daemon writes the file itself, so it is older than the file. A
+    process younger than it got a recycled PID: it may well have "macmon" in
+    its command line (an editor on macmon.py) and `auto --stop` would kill it."""
+    try:
+        return psutil.Process(pid).create_time() <= DAEMON_PID_FILE.stat().st_mtime + 5
+    except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+        return False
+
+
 def _read_daemon_pid():
     """Read and verify the daemon PID file.
 
@@ -90,7 +100,7 @@ def _read_daemon_pid():
     except (ValueError, OSError):
         DAEMON_PID_FILE.unlink(missing_ok=True)
         return None
-    if psutil.pid_exists(pid) and _is_macmon_process(pid):
+    if psutil.pid_exists(pid) and _is_macmon_process(pid) and _started_before_pid_file(pid):
         return pid
     # Stale or reused PID -- not our daemon
     DAEMON_PID_FILE.unlink(missing_ok=True)
@@ -257,13 +267,17 @@ def _apply_rules(db, cfg, mem, disk_free_gb, zombies, orphan_count):
             _record_fire(db, "Low Disk", msg, 60)
 
     # Rule: CPU Runaway
+    from .processes import _is_protected_target
     for p in psutil.process_iter(["pid", "name", "cpu_percent"]):
         try:
-            if (p.info.get("cpu_percent") or 0) > 95:
+            # An unprivileged renice cannot be undone: never the Finder, the
+            # Dock or the shell the user is typing in.
+            if (p.info.get("cpu_percent") or 0) > 95 and not _is_protected_target(p.info["pid"], p.info["name"]):
                 if _can_fire(db, f"CPU Runaway {p.info['pid']}", 5):
                     try:
-                        proc = psutil.Process(p.info["pid"])
-                        proc.nice(15)
+                        if (p.nice() or 0) >= 15:
+                            continue
+                        p.nice(15)
                         _autopilot_log(f"Reniced {p.info['name']} (PID {p.info['pid']}) to 15")
                         _record_fire(db, f"CPU Runaway {p.info['pid']}", f"reniced {p.info['name']}", 5)
                     except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -386,7 +400,7 @@ def _renice_background_devtools():
     DEV_KEYWORDS = {"webpack", "esbuild", "tsc", "vite", "turbo", "jest", "cargo", "rustc", "gradle", "maven"}
     for p in psutil.process_iter(["pid", "name", "nice"]):
         try:
-            pname = p.info["name"].lower()
+            pname = (p.info["name"] or "").lower()
             if any(kw in pname for kw in DEV_KEYWORDS):
                 if (p.info.get("nice") or 0) < 5:
                     p.nice(5)
@@ -418,7 +432,7 @@ def _evaluate_security_rules(db, cfg: dict):
         from .security import KNOWN_REMOTE_TOOLS
         for p in psutil.process_iter(["pid", "name"]):
             try:
-                pname = p.info["name"].lower()
+                pname = (p.info["name"] or "").lower()
                 for tool in KNOWN_REMOTE_TOOLS:
                     if tool in pname:
                         if _can_fire(db, f"Remote Tool {p.info['name']}", 60):
@@ -437,7 +451,7 @@ def _evaluate_security_rules(db, cfg: dict):
         try:
             cpu = p.info.get("cpu_percent") or 0
             if cpu > 80:
-                pname = p.info["name"].lower()
+                pname = (p.info["name"] or "").lower()
                 cmdline = " ".join(str(c) for c in (p.info.get("cmdline") or [])).lower()
                 if any(kw in pname or kw in cmdline for kw in ["xmrig", "minerd", "cryptonight", "stratum+tcp"]):
                     if _can_fire(db, f"Crypto Miner {p.info['pid']}", 5):
@@ -523,7 +537,8 @@ def _get_hours_since(db, scan_type: str):
     if row:
         try:
             dt = datetime.fromisoformat(row["timestamp"])
-            return (datetime.now() - dt).total_seconds() / 3600
+            # SQLite datetime('now') stores UTC
+            return (datetime.now(timezone.utc) - dt.replace(tzinfo=timezone.utc)).total_seconds() / 3600
         except (ValueError, TypeError):
             pass
     return None
@@ -633,7 +648,7 @@ def enter_focus():
     to_quit = []
     for p in psutil.process_iter(["pid", "name"]):
         try:
-            pname = p.info["name"].lower()
+            pname = (p.info["name"] or "").lower()
             if any(ess.lower() in pname for ess in essential):
                 continue
             for app in kill_list:
@@ -701,8 +716,11 @@ def restore_focus():
         console.print("[yellow]No focus session found.[/]")
         return
 
-    session = json.loads(FOCUS_SESSION_FILE.read_text())
-    apps = session.get("killed_apps", [])
+    try:
+        apps = json.loads(FOCUS_SESSION_FILE.read_text()).get("killed_apps", [])
+    except (ValueError, OSError, AttributeError) as e:
+        console.print(f"[red]Focus session unreadable ({FOCUS_SESSION_FILE}): {e}[/]")
+        return
 
     if not apps:
         console.print("[dim]No apps to restore.[/]")
@@ -710,13 +728,21 @@ def restore_focus():
 
     console.print(Panel("[bold]aegis restore[/] -- Restoring Apps", border_style="green"))
 
+    failed = []
     for app in apps:
-        run_cmd(["open", "-a", app], timeout=5)
-        console.print(f"  [green]Reopened {app}[/]")
+        _, err, rc = run_cmd(["open", "-a", app], timeout=15)
+        if rc == 0:
+            console.print(f"  [green]Reopened {app}[/]")
+        else:
+            failed.append(app)
+            console.print(f"  [yellow]Could not reopen {app}: {err.strip()}[/]")
 
     # Re-enable notifications
     _toggle_dnd(load_config(), enable=False)
 
-    FOCUS_SESSION_FILE.unlink(missing_ok=True)
-    console.print(f"\n[green bold]Restored {len(apps)} apps. Focus mode ended.[/]")
-    log_action("restore", f"restored {len(apps)} apps")
+    if failed:  # keep them listed: `aegis restore` can be run again
+        FOCUS_SESSION_FILE.write_text(json.dumps({"timestamp": datetime.now().isoformat(), "killed_apps": failed}, indent=2))
+    else:
+        FOCUS_SESSION_FILE.unlink(missing_ok=True)
+    console.print(f"\n[green bold]Restored {len(apps) - len(failed)} apps. Focus mode ended.[/]")
+    log_action("restore", f"restored {len(apps) - len(failed)} apps")

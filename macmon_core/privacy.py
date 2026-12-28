@@ -7,6 +7,7 @@ from pathlib import Path
 from rich.panel import Panel
 from rich.table import Table
 
+from .cleaner import is_sfl
 from .config import load_config
 from .utils import (
     confirm_action,
@@ -107,7 +108,7 @@ def _recent_sfl_files() -> list[Path]:
     try:
         return [
             f for f in _SFL_DIR.iterdir()
-            if f.is_file() and f.name.startswith(_RECENT_SFL_PREFIXES) and f.suffix in (".sfl2", ".sfl3")
+            if f.is_file() and f.name.startswith(_RECENT_SFL_PREFIXES) and is_sfl(f.name)
         ]
     except (OSError, PermissionError):
         return []
@@ -308,14 +309,15 @@ def _execute_wipe(action: str, trace: dict, keep_lines: int = 0) -> bool:
     elif action == "clear_quarantine":
         db_path = Path.home() / "Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2"
         if db_path.exists():
+            conn = sqlite3.connect(str(db_path))
             try:
-                conn = sqlite3.connect(str(db_path))
                 conn.execute("DELETE FROM LSQuarantineEvent")
                 conn.commit()
                 conn.execute("VACUUM")  # shrink the file so rescans see it empty
                 conn.close()
                 return True
             except sqlite3.Error:
+                conn.close()
                 return False
         return True
     elif action == "clear_file":
@@ -323,8 +325,10 @@ def _execute_wipe(action: str, trace: dict, keep_lines: int = 0) -> bool:
         if path.exists():
             try:
                 if keep_lines > 0:
-                    lines = path.read_text(errors="surrogateescape").splitlines()
-                    path.write_text("\n".join(lines[-keep_lines:]) + "\n", errors="surrogateescape")
+                    # Bytes, split on LF only: str.splitlines() also breaks on
+                    # \x0b, \x1c, \x85, U+2028 ... and would corrupt the history.
+                    lines = path.read_bytes().rstrip(b"\n").split(b"\n")
+                    path.write_bytes(b"\n".join(lines[-keep_lines:]) + b"\n")
                 else:
                     path.write_text("")
                 return True

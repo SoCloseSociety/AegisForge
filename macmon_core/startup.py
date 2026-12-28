@@ -1,15 +1,23 @@
 """Startup/login items manager for macmon."""
 
+import os
 import plistlib
 import re
+import shutil
+import time
 from pathlib import Path
 
 import psutil
 from rich.panel import Panel
 from rich.table import Table
 
-from .utils import confirm_action, console, format_size, log_action, run_cmd
+from .utils import MACMON_DIR, confirm_action, console, format_size, log_action, run_cmd
 from .platform_compat import require_os
+
+try:
+    from send2trash import send2trash
+except ImportError:
+    send2trash = None
 
 
 AGENT_DIRS = {
@@ -62,7 +70,9 @@ def run_startup(
 def _parse_plist(path: Path) -> dict:
     try:
         with open(path, "rb") as f:
-            return plistlib.load(f)
+            data = plistlib.load(f)
+        # A plist may legally hold a list or a string: not a launchd job.
+        return data if isinstance(data, dict) else {}
     except Exception:
         # Try reading as XML text
         try:
@@ -80,9 +90,29 @@ def _parse_plist(path: Path) -> dict:
             return {}
 
 
-def _get_loaded_labels() -> set:
-    """Labels loaded in the current user's gui domain (single launchctl call)."""
-    labels = set()
+def _item_label(data: dict, path: Path) -> str:
+    return str(data.get("Label") or path.stem)
+
+
+def _item_program(data: dict) -> str:
+    """The executable a job runs: Program, else ProgramArguments[0]."""
+    args = data.get("ProgramArguments")
+    first = (args[0] if args else "") if isinstance(args, list) else (args or "")
+    return str(data.get("Program") or first)
+
+
+def _get_disabled_labels(domain: str) -> set:
+    """Labels with a persistent `launchctl disable` override in ``domain``.
+    The override lives in launchd's own database, never in the plist. Lines
+    read `"label" => disabled` (macOS 13+) or `"label" => true` (before)."""
+    out, _, rc = run_cmd(["launchctl", "print-disabled", domain], timeout=10)
+    return set(re.findall(r'"([^"]+)"\s*=>\s*(?:disabled|true)\b', out)) if rc == 0 else set()
+
+
+def _get_loaded_labels() -> dict:
+    """{label: is it running} for the current user's gui domain (a single
+    launchctl call). Loaded is not running: an idle job shows "-" as its PID."""
+    labels = {}
     out, _, rc = run_cmd(["launchctl", "list"], timeout=10)
     if rc == 0:
         for line in out.splitlines():
@@ -90,16 +120,17 @@ def _get_loaded_labels() -> set:
             if len(parts) >= 3:
                 label = parts[2].strip()
                 if label and label != "Label":
-                    labels.add(label)
+                    labels[label] = parts[0].strip().isdigit()
     return labels
 
 
 def _get_system_labels():
-    """Labels loaded in the system domain, or None if unreadable."""
+    """{label: is it running} for the system domain, or None if unreadable.
+    Service lines read `PID  last-exit-status  label`, PID 0 when idle."""
     out, _, rc = run_cmd(["launchctl", "print", "system"], timeout=10)
     if rc != 0 or not out:
         return None
-    labels = set()
+    labels = {}
     in_services = False
     for line in out.splitlines():
         stripped = line.strip()
@@ -111,7 +142,7 @@ def _get_system_labels():
                 break
             parts = stripped.split()
             if parts:
-                labels.add(parts[-1])
+                labels[parts[-1]] = parts[0].isdigit() and parts[0] != "0"
     return labels
 
 
@@ -120,6 +151,7 @@ def _get_all_items() -> list[dict]:
 
     loaded_labels = _get_loaded_labels()
     system_labels = _get_system_labels()
+    disabled = {False: _get_disabled_labels(f"gui/{_get_uid()}"), True: _get_disabled_labels("system")}
 
     # Build process name -> RSS map once
     proc_ram = {}
@@ -140,14 +172,8 @@ def _get_all_items() -> list[dict]:
         for plist_path in directory.glob("*.plist"):
             try:
                 data = _parse_plist(plist_path)
-                label = data.get("Label", plist_path.stem)
-
-                # Determine binary path
-                program = data.get("Program", "")
-                if not program and "ProgramArguments" in data:
-                    args = data["ProgramArguments"]
-                    if args:
-                        program = args[0] if isinstance(args, list) else str(args)
+                label = _item_label(data, plist_path)
+                program = _item_program(data)
 
                 # Check if binary exists (only meaningful for absolute paths)
                 binary_exists = True
@@ -160,12 +186,14 @@ def _get_all_items() -> list[dict]:
                 # Check if loaded/running (None = unknown)
                 if is_daemon:
                     is_loaded = (label in system_labels) if system_labels is not None else None
+                    is_running = bool((system_labels or {}).get(label))
                 else:
                     is_loaded = label in loaded_labels
+                    is_running = bool(loaded_labels.get(label))
 
                 # Check RAM if running
                 ram = 0
-                if is_loaded and program:
+                if is_running and program:
                     ram = proc_ram.get(program.split("/")[-1].lower(), 0)
 
                 items.append({
@@ -175,9 +203,10 @@ def _get_all_items() -> list[dict]:
                     "program": program,
                     "binary_exists": binary_exists,
                     "is_loaded": is_loaded,
+                    "is_running": is_running,
                     "ram": ram,
                     "read_only": read_only,
-                    "disabled": data.get("Disabled", False),
+                    "disabled": bool(data.get("Disabled", False)) or label in disabled[is_daemon],
                 })
             except (OSError, PermissionError):
                 continue
@@ -194,6 +223,7 @@ def _get_all_items() -> list[dict]:
                     "program": line,
                     "binary_exists": True,
                     "is_loaded": True,
+                    "is_running": False,
                     "ram": 0,
                     "read_only": False,
                     "disabled": False,
@@ -221,8 +251,10 @@ def _list_all():
         for item in cat_items:
             if item["is_loaded"] is None:
                 status = "[dim]-[/]"
-            elif item["is_loaded"]:
+            elif item["is_running"]:
                 status = "[green]Running[/]"
+            elif item["is_loaded"]:
+                status = "[green]Loaded[/]"
             elif item["disabled"]:
                 status = "[yellow]Disabled[/]"
             else:
@@ -327,7 +359,8 @@ def _audit_items():
         if item["is_loaded"] is None:
             status = "[dim]unknown[/]"
         else:
-            status = "[green]Running[/]" if item["is_loaded"] else "[dim]Stopped[/]"
+            status = ("[green]Running[/]" if item["is_running"] else
+                      "[green]Loaded[/]" if item["is_loaded"] else "[dim]Stopped[/]")
         binary = "[green]OK[/]" if item["binary_exists"] else "[red]MISSING[/]"
         table.add_row(item["label"], status, binary, reason)
 
@@ -348,8 +381,7 @@ def _guard_modify(plist: str, force_yes: bool = False) -> bool:
 
 
 def _plist_label(plist: str) -> str:
-    data = _parse_plist(Path(plist))
-    return data.get("Label") or Path(plist).stem
+    return _item_label(_parse_plist(Path(plist)), Path(plist))
 
 
 def _service_target(plist: str, label: str) -> str:
@@ -425,6 +457,12 @@ def _delete_item(label: str, force_yes: bool = False):
     if not _guard_modify(plist, force_yes):
         return
 
+    # Before anything is unloaded: a job stopped but not removed is worse than
+    # a refusal. /Library/Launch* belongs to root.
+    if not os.access(plist_path.parent, os.W_OK):
+        console.print(f"[red]No permission to delete {plist}: run `sudo aegis startup --delete {label}`. Nothing was changed.[/]")
+        return
+
     if confirm_action(f"Delete startup item {label} ({plist})?", force_yes=force_yes):
         # Unload first, warn if it failed
         real_label = _plist_label(plist)
@@ -432,31 +470,51 @@ def _delete_item(label: str, force_yes: bool = False):
         if rc != 0:
             console.print(f"[yellow]Warning: could not unload {real_label} (rc={rc}): {err.strip()}[/]")
         try:
-            plist_path.unlink()
-        except (OSError, PermissionError) as e:
+            where = _remove_plist(plist_path)
+        except OSError as e:
             console.print(f"[red]Could not delete {plist}: {e}[/]")
             return
-        console.print(f"[green]Deleted {label}[/]")
+        console.print(f"[green]Deleted {label}[/] [dim](kept in {where})[/]")
         log_action("startup_delete", f"{label} ({plist})")
 
 
+def _remove_plist(plist_path: Path) -> str:
+    """Take a plist out of its folder, reversibly: the Trash, else a copy under
+    ~/.macmon/removed-startup. Returns where it went; raises OSError."""
+    if send2trash:
+        try:
+            send2trash(str(plist_path))
+            if not os.path.lexists(plist_path):
+                return "the Trash"
+        except Exception:
+            pass
+    backup_dir = MACMON_DIR / "removed-startup"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    backup = backup_dir / f"{time.strftime('%Y%m%d-%H%M%S')}-{plist_path.name}"
+    shutil.copy2(plist_path, backup)
+    plist_path.unlink()
+    return str(backup)
+
+
 def _find_plist(label: str) -> str:
-    for _, directory in AGENT_DIRS.items():
+    """The plist of a job. What `--list` shows is the Label, so a Label match
+    in any folder wins over a file that merely has that name."""
+    by_name = ""
+    for directory in AGENT_DIRS.values():
         if not directory.exists():
             continue
-        for plist in directory.glob("*.plist"):
-            # Exact filename match only (with or without .plist)
-            if label == plist.stem or label == plist.name:
+        for plist in sorted(directory.glob("*.plist")):
+            if _parse_plist(plist).get("Label") == label:
                 return str(plist)
-            try:
-                data = _parse_plist(plist)
-                if data.get("Label") == label:
-                    return str(plist)
-            except Exception:
-                pass
-    return ""
+            # Exact filename match only (with or without .plist)
+            if not by_name and label in (plist.stem, plist.name):
+                by_name = str(plist)
+    return by_name
 
 
 def _get_uid() -> int:
-    import os
-    return os.getuid()
+    """The user whose gui domain is meant: under `sudo aegis ...` that is the
+    user who typed it, not root (gui/0 has none of their agents)."""
+    uid = os.getuid()
+    sudo_uid = os.environ.get("SUDO_UID", "")
+    return int(sudo_uid) if uid == 0 and sudo_uid.isdigit() else uid

@@ -187,15 +187,23 @@ def _images_data() -> list[dict]:
     return _tsv_rows(out, _IMAGE_KEYS) if rc == 0 else []
 
 
+def _used_volumes() -> set:
+    """Names of the volumes mounted by any container. --no-trunc: docker cuts
+    long names with an ellipsis otherwise, so an anonymous volume in use read
+    as unused. Exact names: "db" is not in use because "mydb" is."""
+    out, _, _ = run_cmd(["docker", "ps", "-a", "--no-trunc", "--format", "{{.Mounts}}"], timeout=5)
+    return {m.strip() for line in (out or "").splitlines() for m in line.split(",") if m.strip()}
+
+
 def _volumes_data() -> list[dict]:
     out, _, rc = run_cmd([
         "docker", "volume", "ls", "--format",
         "{{.Name}}\t{{.Driver}}\t{{.Mountpoint}}"
     ], timeout=10)
     rows = _tsv_rows(out, _VOLUME_KEYS) if rc == 0 else []
-    used_out, _, _ = run_cmd(["docker", "ps", "-a", "--format", "{{.Mounts}}"], timeout=5)
+    used = _used_volumes()
     for r in rows:
-        r["in_use"] = r["name"] in (used_out or "")
+        r["in_use"] = r["name"] in used
     return rows
 
 
@@ -276,9 +284,9 @@ def _list_volumes(json_out: bool = False):
     ], timeout=10)
     if json_out:
         rows = _tsv_rows(out, _VOLUME_KEYS) if rc == 0 else []
-        used_out, _, _ = run_cmd(["docker", "ps", "-a", "--format", "{{.Mounts}}"], timeout=5)
+        used = _used_volumes()
         for r in rows:
-            r["in_use"] = r["name"] in (used_out or "")
+            r["in_use"] = r["name"] in used
         console.print_json(data=rows)
         return
     console.print(Panel("[bold]Docker Volumes[/]", border_style="magenta"))
@@ -292,8 +300,7 @@ def _list_volumes(json_out: bool = False):
     table.add_column("In Use", width=8)
 
     # Get container volumes in use
-    used_out, _, _ = run_cmd(["docker", "ps", "-a", "--format", "{{.Mounts}}"], timeout=5)
-    used_vols = used_out if used_out else ""
+    used_vols = _used_volumes()
 
     for line in out.strip().splitlines():
         parts = line.split("\t")
@@ -543,8 +550,9 @@ def _docker_security_scan():
                         findings.append(f"[red]PRIVILEGED[/] container: {name}")
                     if len(priv_parts) >= 2 and priv_parts[1] == "host":
                         findings.append(f"[yellow]HOST NETWORK[/] container: {name}")
-                    # Empty user == implicit root (Docker's default), or "root"/"0".
-                    if len(priv_parts) >= 3 and priv_parts[2] in ("", "root", "0"):
+                    # Empty user == implicit root (Docker's default), or "root"/"0",
+                    # with or without a group ("0:0").
+                    if len(priv_parts) >= 3 and priv_parts[2].split(":")[0] in ("", "root", "0"):
                         findings.append(f"[yellow]ROOT USER[/] container: {name}")
 
     # Check for exposed ports

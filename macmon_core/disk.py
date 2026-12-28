@@ -5,7 +5,6 @@ import json
 import os
 import stat
 import time
-from datetime import datetime
 from pathlib import Path
 
 import typer
@@ -13,7 +12,15 @@ from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
-from .utils import console, dir_size, format_size, get_db
+from .utils import (
+    console,
+    dir_size,
+    disk_bytes,
+    format_date,
+    format_size,
+    get_db,
+    prune_dataless,
+)
 
 # Mount points a full-disk walk (`disk`, `bigfiles`, the app's Disk view) must
 # never descend into: /proc/kcore is a ~128 TB sparse file, /Volumes holds
@@ -107,13 +114,15 @@ def _scan_big_files(base: Path, min_bytes: int, file_type: str = None, older: in
         # Skip system directories (by name) and the dangerous mount points (by path)
         dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".Spotlight")
                    and os.path.join(root, d) not in skip_abs]
+        prune_dataless(root, dirs)
         for fname in files:
             fpath = Path(root) / fname
             if fpath.is_symlink():
                 continue
             try:
                 st = fpath.stat()
-                if st.st_size < min_bytes:
+                size = disk_bytes(st)   # what removing it would give back
+                if size < min_bytes:
                     continue
 
                 # Filter by type
@@ -128,9 +137,9 @@ def _scan_big_files(base: Path, min_bytes: int, file_type: str = None, older: in
                         continue
 
                 emoji, category = _categorize_file(fpath)
-                item = (st.st_size, seq, {
+                item = (size, seq, {
                     "path": str(fpath),
-                    "size": st.st_size,
+                    "size": size,
                     "atime": st.st_atime,
                     "mtime": st.st_mtime,
                     "emoji": emoji,
@@ -201,8 +210,8 @@ def find_big_files(
 
     total = 0
     for f in big_files:
-        atime = datetime.fromtimestamp(f["atime"]).strftime("%Y-%m-%d")
-        mtime = datetime.fromtimestamp(f["mtime"]).strftime("%Y-%m-%d")
+        atime = format_date(f["atime"])
+        mtime = format_date(f["mtime"])
         # Truncate path for display
         display_path = f["path"]
         home_str = str(Path.home())
@@ -218,14 +227,17 @@ def find_big_files(
     console.print(table)
 
 
-def _size_and_count(path: Path, skip_paths: set[str]) -> tuple[int, int]:
-    """Size and file count in one traversal (hardlink-aware, prunes skip_paths)."""
+def _size_and_count(path: Path, skip_paths: set[str], seen_links: set = None) -> tuple[int, int]:
+    """Size on disk and file count in one traversal (prunes skip_paths). Each
+    hardlinked file counts once per ``seen_links``: share the set between
+    folders and their sum is what the disk really holds."""
     total = 0
     count = 0
-    seen_links: set[tuple[int, int]] = set()  # count hardlinked files once
+    seen_links = set() if seen_links is None else seen_links
     try:
         for root, dirs, files in os.walk(path):
             dirs[:] = [d for d in dirs if os.path.join(root, d) not in skip_paths]
+            prune_dataless(root, dirs)
             for fname in files:
                 try:
                     st = os.lstat(os.path.join(root, fname))
@@ -238,7 +250,7 @@ def _size_and_count(path: Path, skip_paths: set[str]) -> tuple[int, int]:
                     if key in seen_links:
                         continue
                     seen_links.add(key)
-                total += st.st_size
+                total += disk_bytes(st)
                 count += 1
     except (OSError, PermissionError):
         pass
@@ -260,12 +272,13 @@ def _disk_entries(base: Path) -> list[dict]:
         skip_paths.add(str(home / "Library/CloudStorage"))
 
     entries = []
-    for d in base.iterdir():
+    seen_links: set[tuple[int, int]] = set()
+    for d in sorted(base.iterdir()):
         if d.is_symlink() or str(d) in skip_paths:
             continue
         try:
             if d.is_dir():
-                s, count = _size_and_count(d, skip_paths)
+                s, count = _size_and_count(d, skip_paths, seen_links)
                 mtime = d.stat().st_mtime
                 entries.append({
                     "path": str(d),
@@ -276,10 +289,15 @@ def _disk_entries(base: Path) -> list[dict]:
                 })
             elif d.is_file():
                 st = d.stat()
+                size = disk_bytes(st)
+                if st.st_nlink > 1:
+                    if (st.st_dev, st.st_ino) in seen_links:
+                        size = 0
+                    seen_links.add((st.st_dev, st.st_ino))
                 entries.append({
                     "path": str(d),
                     "name": d.name,
-                    "size": st.st_size,
+                    "size": size,
                     "count": 1,
                     "mtime": st.st_mtime,
                 })
@@ -314,7 +332,7 @@ def analyze_disk(path: str = "~", json_out: bool = False):
 
     for e in entries[:15]:
         pct = (e["size"] / total * 100) if total > 0 else 0
-        mtime = datetime.fromtimestamp(e["mtime"]).strftime("%Y-%m-%d")
+        mtime = format_date(e["mtime"])
         size_color = "red" if e["size"] > 1024**3 else "yellow" if e["size"] > 500 * 1024**2 else "white"
         table.add_row(
             e["name"][:30],

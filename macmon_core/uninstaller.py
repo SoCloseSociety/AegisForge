@@ -1,5 +1,8 @@
 """Full app uninstaller with leftover detection for macmon."""
 
+import os
+import plistlib
+import re
 import shutil
 import time
 from pathlib import Path
@@ -8,7 +11,7 @@ import psutil
 from rich.panel import Panel
 from rich.table import Table
 
-from .utils import confirm_action, console, dir_size, format_size, log_action, run_cmd
+from .utils import confirm_action, console, dir_size, format_size, log_action, removal_blocker, run_cmd
 from .platform_compat import require_os
 
 try:
@@ -19,18 +22,22 @@ except ImportError:
 
 def _trash_or_rm(path: Path, permanent: bool = False) -> bool:
     """Move to Trash (or delete permanently). Returns True if removed."""
+    blocker = removal_blocker(path)
+    if blocker:
+        console.print(f"  [yellow]Skipped (refused, {blocker}): {path}[/]")
+        return False
     if permanent:
-        if path.is_dir():
+        if path.is_dir() and not path.is_symlink():
             shutil.rmtree(path, ignore_errors=True)
         else:
             path.unlink(missing_ok=True)
         # ignore_errors/missing_ok swallow failures, so confirm the path is
         # actually gone before reporting success (caller counts freed bytes).
-        return not path.exists()
+        return not os.path.lexists(path)
     if send2trash:
         try:
             send2trash(str(path))
-            return True
+            return not os.path.lexists(path)
         except Exception:
             console.print(f"  [yellow]Skipped (Trash unavailable): {path}[/]")
             return False
@@ -139,11 +146,17 @@ def _valid_app_name(app_name: str) -> bool:
     return True
 
 
+# "com.apple", "com.google": a vendor, not an app. As a prefix it would match
+# the preferences and containers of everything that vendor makes.
+_VENDOR_PREFIX_RE = re.compile(r"(com|org|net|io|co|dev|app|me|ai|us|de|fr|uk)\.[^.]+", re.I)
+
+
 def _matches_app(entry_name: str, name_variants: list[str]) -> bool:
     """Strict match: exact name, name + separator prefix, or full bundle-id.
 
     Prefix matching requires the variant to be >= 5 chars to avoid
-    matching unrelated apps' data. Case-insensitive.
+    matching unrelated apps' data, and never a bare vendor ("com.apple").
+    Case-insensitive.
     """
     entry_lower = entry_name.lower()
     if entry_lower.endswith(".plist"):
@@ -152,9 +165,49 @@ def _matches_app(entry_name: str, name_variants: list[str]) -> bool:
         v_lower = v.lower()
         if entry_lower == v_lower:
             return True
-        if len(v_lower) >= 5 and entry_lower.startswith((v_lower + ".", v_lower + " ", v_lower + "-")):
+        if len(v_lower) >= 5 and not _VENDOR_PREFIX_RE.fullmatch(v_lower) and entry_lower.startswith((v_lower + ".", v_lower + " ", v_lower + "-")):
             return True
     return False
+
+
+def _app_dirs() -> list[Path]:
+    return [Path("/Applications"), Path.home() / "Applications"]
+
+
+def _bundle_info(app_path: Path) -> dict:
+    """Info.plist of an app bundle ({} when unreadable)."""
+    try:
+        with open(app_path / "Contents/Info.plist", "rb") as f:
+            data = plistlib.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _other_apps_variants(name_variants: list[str]) -> list[str]:
+    """Names and bundle ids of the OTHER installed apps."""
+    own = {v.lower() for v in name_variants}
+    others = []
+    for app_dir in _app_dirs():
+        try:
+            apps = list(app_dir.glob("*.app"))
+        except OSError:
+            continue
+        for app in apps:
+            if app.stem.lower() in own:
+                continue
+            for v in (app.stem, _bundle_info(app).get("CFBundleIdentifier")):
+                if isinstance(v, str) and v and v.lower() not in own:
+                    others.append(v)
+    return others
+
+
+def _owned_by_other_app(entry_name: str, name_variants: list[str], others: list[str]) -> bool:
+    """True when another installed app matches the entry more precisely:
+    com.google.Chrome.canary is Chrome Canary's profile, not a leftover of
+    com.google.Chrome."""
+    own = max((len(v) for v in name_variants if _matches_app(entry_name, [v])), default=0)
+    return any(len(o) > own and _matches_app(entry_name, [o]) for o in others)
 
 
 def _find_leftovers(app_name: str) -> list[dict]:
@@ -173,9 +226,14 @@ def _find_leftovers(app_name: str) -> list[dict]:
     bundle_id = _get_bundle_id(app_name)
     if bundle_id:
         name_variants.append(bundle_id)
+    others = _other_apps_variants(name_variants)
+
+    def is_ours(entry_name: str) -> bool:
+        return (_matches_app(entry_name, name_variants)
+                and not _owned_by_other_app(entry_name, name_variants, others))
 
     # Main .app bundle
-    for app_dir in [Path("/Applications"), home / "Applications"]:
+    for app_dir in _app_dirs():
         for variant in [app_name, app_name + ".app"]:
             app_path = app_dir / variant
             if not app_path.exists() and not variant.endswith(".app"):
@@ -207,7 +265,7 @@ def _find_leftovers(app_name: str) -> list[dict]:
             continue
         try:
             for entry in base_dir.iterdir():
-                if _matches_app(entry.name, name_variants):
+                if is_ours(entry.name):
                     s = dir_size(entry) if entry.is_dir() else (entry.stat().st_size if entry.is_file() else 0)
                     leftovers.append({"type": type_name, "path": entry, "size": s})
         except (OSError, PermissionError):
@@ -223,7 +281,7 @@ def _find_leftovers(app_name: str) -> list[dict]:
             continue
         try:
             for plist in la_dir.glob("*.plist"):
-                if _matches_app(plist.name, name_variants):
+                if is_ours(plist.name):
                     leftovers.append({
                         "type": type_name,
                         "path": plist,
@@ -237,7 +295,7 @@ def _find_leftovers(app_name: str) -> list[dict]:
         if config_base.exists():
             try:
                 for entry in config_base.iterdir():
-                    if _matches_app(entry.name, name_variants):
+                    if is_ours(entry.name):
                         s = dir_size(entry) if entry.is_dir() else entry.stat().st_size
                         leftovers.append({"type": "Config", "path": entry, "size": s})
             except (OSError, PermissionError):
@@ -275,54 +333,47 @@ def _get_bundle_id(app_name: str) -> str:
     return ""
 
 
-def _get_bundle_executable(app_name: str) -> str:
-    for app_dir in [Path("/Applications"), Path.home() / "Applications"]:
-        app_path = app_dir / f"{app_name}.app"
-        if not app_path.exists():
-            app_path = app_dir / app_name
-        plist = app_path / "Contents/Info.plist"
-        if plist.exists():
-            out, _, rc = run_cmd(
-                ["defaults", "read", str(plist), "CFBundleExecutable"],
-                timeout=5,
-            )
-            if rc == 0 and out.strip():
-                return out.strip()
-    return ""
-
-
 def _kill_app_processes(app_name: str):
-    # Exact process names only (case-insensitive): app name and its
-    # CFBundleExecutable. Never kill by substring, never kill ourselves, our
-    # parent shell, PID 0/1 or a system-critical process (Finder, Dock, ...).
+    # The executable path decides: it must run from inside the bundle. The name
+    # does not -- VS Code, and every app under development with Electron, runs
+    # as "Electron". Only when the path cannot be read (or there is no bundle)
+    # does the exact app name count. Never ourselves, our parent shell, PID 0/1
+    # or a system-critical process (Finder, Dock, ...).
     from .processes import _is_protected_target
     targets = {app_name.lower(), app_name.lower().replace(".app", "")}
-    exe = _get_bundle_executable(app_name)
-    if exe:
-        targets.add(exe.lower())
+    stem = app_name[:-4] if app_name.lower().endswith(".app") else app_name
+    bundles = [os.path.realpath(d / f"{stem}.app") + os.sep for d in _app_dirs() if (d / f"{stem}.app").exists()]
 
-    killed = 0
+    def is_target(p) -> bool:
+        name = (p.info["name"] or "").lower()
+        if _is_protected_target(p.info["pid"], p.info["name"]):
+            return False
+        try:
+            exe = p.exe() or ""
+        except (psutil.AccessDenied, OSError):
+            exe = ""
+        if exe and bundles:
+            return os.path.realpath(exe).startswith(tuple(bundles))
+        return name in targets
+
+    terminated = []
     for p in psutil.process_iter(["pid", "name"]):
         try:
-            if _is_protected_target(p.info["pid"], p.info["name"]):
-                continue
-            if (p.info["name"] or "").lower() in targets:
+            if is_target(p):
                 p.terminate()
-                killed += 1
+                terminated.append(p)
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
 
-    if killed > 0:
-        console.print(f"[yellow]Terminated {killed} running processes[/]")
+    if terminated:
+        console.print(f"[yellow]Terminated {len(terminated)} running processes[/]")
         time.sleep(2)  # Wait for graceful shutdown
 
-        # SIGKILL stragglers
-        for p in psutil.process_iter(["pid", "name"]):
+        # SIGKILL stragglers -- the same processes only: psutil refuses to
+        # signal a PID that was recycled in between.
+        for p in terminated:
             try:
-                if _is_protected_target(p.info["pid"], p.info["name"]):
-                    continue
-                if (p.info["name"] or "").lower() in targets:
-                    p.kill()
+                p.kill()
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
 

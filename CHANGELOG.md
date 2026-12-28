@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed -- macOS and safety-core audit
+Nothing below was run on a real Mac: OS commands, the Trash and iCloud flags are faked in `tests/test_mac_audit.py`.
+- **Wrong target.** No cleaner removes a folder that is, or contains, a mounted volume, the home folder or a parent of it. Temp scans stop at another volume (`hdiutil attach -mountrandom /tmp`) and need an old ctime too: a file just extracted with a 2019 mtime is not old. Logs, temp files, stale projects, duplicates and broken links are re-checked right before removal.
+- `ports --free` kills listeners only. The `lsof` fallback also matched clients, so freeing 3000 could kill the browser showing the page. macOS's own holders (ControlCenter on 5000) are left alone, and a process that cannot be read is no longer called dead and SIGKILLed.
+- `sweep` no longer deletes `yarn.lock`, `Cargo.lock` and the like found in the home folder: a lock file with content other than a PID is a document. Orphan and daemon PIDs are checked for reuse.
+- `gc`: a project counts as stale only if no source file changed and nothing was committed. Editing `src/` did not count before, so the `node_modules` of an active project could go.
+- `dupes`: never looks inside macOS packages (`.photoslibrary`, `.app`, `.sparsebundle`, ...), and evicted iCloud files are really skipped (the check used a constant Python does not have). `--broken-symlinks` leaves browser and editor lock links alone.
+- `uninstall`: keeps the data of another installed app (Chrome Canary when removing Chrome), kills only processes running from the bundle (VS Code runs as `Electron`), and never matches a bare vendor such as `com.apple`.
+- `clean`: Zoom's local databases, Safari's WebsiteData and the VS Code / Cursor `.obsolete` lists are no longer default caches. `--module xcode` leaves the Archives to `--module xcode_archives`.
+- `startup`: `--delete` goes to the Trash, else to `~/.macmon/removed-startup`, and changes nothing without permission. A `launchctl disable` override shows as Disabled, a loaded idle job as Loaded, `sudo aegis` targets the calling user, and a malformed plist no longer aborts the list.
+- `security`: a custom SIP configuration, a disabled Gatekeeper, FileVault while encrypting and a failed connection probe are no longer reported as a pass or a wrong failure. `--block-ip` refuses loopback and `/0`; `--unblock-ip` says when pf was not updated.
+- **Measuring.** Sizes are bytes on disk: a sparse `Docker.raw` or an evicted iCloud file no longer shows its apparent size. Hardlinks count once across `aegis disk`, and crash reports, browser caches and bytecode in venvs are no longer counted in two categories.
+- `install.sh` restores the previous install when a step fails. `build_dmg.sh` stamps the real version and leaves `AegisForge.app` in `dist/`. `build_aegisforge.sh` fails when codesign fails.
+
 ### Added -- Linux parity: security audit, startup, uninstall, health, systemd timer, the guard
 - `aegis security` on Linux: a real audit (nftables / ufw / firewalld default policy, listening sockets and what binds them, effective sshd settings with Include + first-value-wins + Match, AppArmor / SELinux, unattended-upgrades + pending security updates, LUKS on the data filesystems, failed logins from the journal, sudoers ownership / modes / NOPASSWD ALL, world-writable PATH entries, Secure Boot + kernel lockdown, fail2ban, suspicious processes, remote-access tools) scored /100 with a `coverage` count: what needs root reads as N/A, never as a pass. `--json` prints pure JSON. `--apply` (root) runs only low-risk, reversible fixes; SSH and firewall stay hints.
 - `aegis startup` on Linux: systemd system + user units and XDG autostart (user overrides system, OnlyShowIn / NotShowIn, broken Exec, suspicious Exec). Disable / enable are reversible and user-level only (a `Hidden=true` override, `systemctl --user`); system units are printed, never changed.

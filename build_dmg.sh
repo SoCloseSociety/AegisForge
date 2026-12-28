@@ -9,6 +9,8 @@ APP_BUNDLE="$SCRIPT_DIR/dist/${APP_NAME}.app"
 DMG_NAME="${APP_NAME}.dmg"
 DMG_PATH="$SCRIPT_DIR/dist/${DMG_NAME}"
 DMG_VOLUME="macmon Installer"
+VERSION="$(sed -n 's/^__version__ = "\([^"]*\)".*/\1/p' macmon.py)"
+[ -n "$VERSION" ] || { echo "cannot read __version__ from macmon.py"; exit 1; }
 ICON_SIZE=128
 
 GREEN='\033[0;32m'
@@ -29,7 +31,8 @@ echo -e "${NC}"
 
 # ── Cleanup ─────────────────────────────────────────────────────────────
 echo -e "${CYAN}Cleaning previous builds...${NC}"
-rm -rf "$SCRIPT_DIR/dist"
+# Only what this script builds: dist/ also holds AegisForge.app and its DMG.
+rm -rf "$APP_BUNDLE" "$DMG_PATH" "$SCRIPT_DIR/dist/macmon.iconset" "$SCRIPT_DIR/dist/dmg_staging"
 mkdir -p "$SCRIPT_DIR/dist"
 
 # ── Create .app bundle structure ────────────────────────────────────────
@@ -38,7 +41,7 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources"
 
 # ── Info.plist ──────────────────────────────────────────────────────────
-cat > "$APP_BUNDLE/Contents/Info.plist" << 'PLIST_EOF'
+cat > "$APP_BUNDLE/Contents/Info.plist" << PLIST_EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -50,9 +53,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" << 'PLIST_EOF'
     <key>CFBundleIdentifier</key>
     <string>com.macmon.app</string>
     <key>CFBundleVersion</key>
-    <string>1.0.0</string>
+    <string>$VERSION</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>$VERSION</string>
     <key>CFBundleExecutable</key>
     <string>macmon-launcher</string>
     <key>CFBundleIconFile</key>
@@ -105,7 +108,7 @@ fi
 osascript << APPLE_EOF
 tell application "Terminal"
     activate
-    set targetTab to do script "clear && $VENV_PYTHON $MACMON_SCRIPT dashboard; exit"
+    set targetTab to do script "clear && '$VENV_PYTHON' '$MACMON_SCRIPT' dashboard; exit"
     set custom title of targetTab to "macmon"
 end tell
 APPLE_EOF
@@ -236,7 +239,7 @@ THEN:
 - Or use the CLI: macmon
 
 The app opens a Terminal window with the macmon dashboard.
-All 28 commands are available via CLI.
+Every command is available via the CLI.
 
 Commands: macmon --help
 README_EOF

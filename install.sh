@@ -4,6 +4,7 @@
 # State stays in ~/.macmon (unchanged by the rename: existing configs keep working).
 set -e
 
+: "${HOME:?HOME is not set}"
 MACMON_DIR="$HOME/.macmon"
 VENV_DIR="$MACMON_DIR/venv"
 APP_DIR="$MACMON_DIR/app"
@@ -46,8 +47,30 @@ mkdir -p "$MACMON_DIR"
 mkdir -p "$MACMON_DIR/reports"
 
 # Copy application files to a stable location (survives moving the clone dir)
+if [ "$SCRIPT_DIR" = "$(cd "$APP_DIR" 2>/dev/null && pwd)" ]; then
+    # Replacing the app folder would delete the very files being installed.
+    echo -e "${RED}Run install.sh from the cloned repository, not from $APP_DIR${NC}"
+    exit 1
+fi
+# The previous install is set aside, not deleted: if anything below fails (no
+# network for pip, disk full), it is put back and keeps working.
+rollback() {
+    for d in "$APP_DIR" "$VENV_DIR"; do
+        if [ -d "$d.previous" ]; then
+            rm -rf "$d"
+            mv "$d.previous" "$d"
+        fi
+    done
+    echo -e "${RED}Installation failed; the previous version (if any) was restored.${NC}"
+}
+trap 'rollback; exit 1' ERR INT TERM
+for d in "$APP_DIR" "$VENV_DIR"; do
+    if [ -d "$d" ]; then
+        rm -rf "$d.previous"
+        mv "$d" "$d.previous"
+    fi
+done
 echo -e "${CYAN}Copying application files to $APP_DIR...${NC}"
-rm -rf "$APP_DIR"
 mkdir -p "$APP_DIR"
 cp "$SCRIPT_DIR/macmon.py" "$APP_DIR/"
 cp -R "$SCRIPT_DIR/macmon_core" "$APP_DIR/"
@@ -55,16 +78,14 @@ cp "$SCRIPT_DIR/requirements.txt" "$APP_DIR/"
 
 # Create virtual environment
 echo -e "${CYAN}Creating virtual environment...${NC}"
-if [ -d "$VENV_DIR" ]; then
-    echo -e "${YELLOW}Existing venv found, recreating...${NC}"
-    rm -rf "$VENV_DIR"
-fi
 python3 -m venv "$VENV_DIR"
 
 # Install dependencies
 echo -e "${CYAN}Installing dependencies...${NC}"
 "$VENV_DIR/bin/pip" install --upgrade pip -q
 "$VENV_DIR/bin/pip" install -r "$APP_DIR/requirements.txt" -q
+trap - ERR INT TERM
+rm -rf "$APP_DIR.previous" "$VENV_DIR.previous"
 
 # Create wrapper scripts: `aegis` (the command) + `macmon` (deprecated alias,
 # same CLI, prints a one-line rename notice on an interactive terminal).
