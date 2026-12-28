@@ -1,6 +1,7 @@
 """Notifications: plain words, both languages, right urgency, and no nagging."""
 import re
 import subprocess
+import sys
 import xml.dom.minidom
 
 import pytest
@@ -162,11 +163,10 @@ def test_reminders_space_out_then_start_again():
 
 def test_sentinel_passes_the_page_to_the_desktop(tmp_path, monkeypatch):
     out = tmp_path / "out"
-    tool = tmp_path / "tool"
-    tool.write_text(f'#!/bin/sh\nprintf "%s|" "$@" "$OPEN" > {out}\n')
-    tool.chmod(0o755)
+    tool = tmp_path / "tool.py"
+    tool.write_text(f"import os, sys\nopen({str(out)!r}, 'w').write(''.join(a + '|' for a in sys.argv[1:] + [os.environ['OPEN']]))\n")
     monkeypatch.setattr(sentinel, "_conf", lambda: {"notify_lang": "en", "notify_env": {"OPEN": "app --page {page}"},
-                                                    "notify_cmd": [str(tool), "{title}", "{body}", "{urgency}"]})
+                                                    "notify_cmd": [sys.executable, str(tool), "{title}", "{body}", "{urgency}"]})
     sentinel._notify(f"{T}: low disk", "9 GB free -- run 'aegis sentinel --force-clean'.")
     assert out.read_text() == "The disk is filling up|9 GB left. Free some space with Clean.|normal|app --page clean|"
 

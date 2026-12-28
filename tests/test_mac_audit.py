@@ -79,6 +79,7 @@ class TestRemovalBlocker:
         assert mod._trash_or_rm(_write(home / "f"), permanent=False) is False
 
 
+@posix
 def test_firmlink_prefix_does_not_hide_a_mount(home, monkeypatch):
     d = home / "d"
     d.mkdir()
@@ -161,6 +162,7 @@ class TestCleanerAge:
             st = real(p, **k)
             return _St(st_dev=-1, st_mode=st.st_mode) if str(p).endswith("mnt") else st
         monkeypatch.setattr(cleaner.os, "lstat", lstat)
+        monkeypatch.setattr(cleaner, "IS_WINDOWS", False)       # there, a file created today is never old
         _, _, paths = cleaner._scan_old_files(tmp_path, time.time() - 3 * DAY)
         assert [Path(p).name for p in paths] == ["old.tmp"]
 

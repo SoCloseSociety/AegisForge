@@ -342,6 +342,7 @@ def test_score_weights():
 
 # ── startup / uninstall / health rows ────────────────────────────────────
 
+@pytest.mark.skipif(not POSIX, reason="colon-separated XDG folders")
 def test_autostart_merge_override_and_broken(tmp_path, monkeypatch):
     sysd = tmp_path / "xdg"
     (sysd / "autostart").mkdir(parents=True)
