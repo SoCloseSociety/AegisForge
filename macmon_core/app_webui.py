@@ -13,6 +13,8 @@ which serves the app page (``assets/webui/``) and its READ-only JSON:
   /api/disk       top-level usage of a directory
   /api/bigfiles   the largest files under a directory
   /api/sentinel   sampler state, opt-in flags, thresholds, trends
+  /api/intrus     Sentinel OS: LAN devices, inbound attempts, USB (the Intrus daemon's files)
+  /api/webshield  the Sentinel OS web shield's status file (read as-is, no root needed)
 
 It is GET-only by design and exposes NO mutating endpoint: a POST here would
 be reachable through any DNS-rebinding read, so there is none. ACTIONS (kill,
@@ -26,6 +28,8 @@ read-only dashboard and says so.
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -55,6 +59,9 @@ _STATIC = {
     "/app.css": ("app.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/mark.svg": ("mark.svg", "image/svg+xml"),
+    # Sentinel OS "Appareils" (Intrus lane): its own files, so the core page stays untouched
+    "/intrus.js": ("intrus.js", "text/javascript; charset=utf-8"),
+    "/intrus.css": ("intrus.css", "text/css; charset=utf-8"),
 }
 # No remote script/style/font ever: the app is offline and self-contained.
 # Scripts come from 'self' only (no inline, no remote). 'unsafe-eval' is
@@ -300,6 +307,72 @@ def _guard_dict(cfg: dict, now: float) -> dict:
         return {"mode": guard.mode_of(cfg), "error": str(e)}
 
 
+# The Sentinel OS web shield (sentinel-os/apps/webshield) writes its status as a
+# world-readable file every 60 s (root timer); this page only READS it.
+WEBSHIELD_STATUS = "/var/lib/sentinel-webshield/status.json"
+WEBSHIELD_LIB = "/usr/lib/sentinel-os/webshield/webshield.py"
+CHROME_POLICY_DIR = "/etc/opt/chrome/policies/managed"
+_WS_STATES = frozenset({"protected", "degraded", "bypassed", "down", "off"})
+
+
+def _read_obj(path: str):
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def chrome_dict() -> dict:
+    """Chrome's protection, read from the shield's managed policy files (20 = base,
+    on by default; 21 = DoH off while the shield is up; 22 = optional extension lock)."""
+    d = os.environ.get("AEGIS_CHROME_POLICY_DIR") or CHROME_POLICY_DIR
+    base = _read_obj(os.path.join(d, "20-sentinel-web.json")) or {}
+    shield = _read_obj(os.path.join(d, "21-sentinel-webshield-dns.json")) or {}
+    ext = _read_obj(os.path.join(d, "22-sentinel-web-extensions.json")) or {}
+    allow = ext.get("ExtensionInstallAllowlist")
+    return {
+        "on": bool(base),
+        "safe_browsing": {2: "enhanced", 1: "standard", 0: "off"}.get(base.get("SafeBrowsingProtectionLevel"), "default"),
+        "malicious_downloads_blocked": base.get("DownloadRestrictions") == 4,
+        "leak_detection": base.get("PasswordLeakDetectionEnabled") is True,
+        "doh_off": shield.get("DnsOverHttpsMode") == "off",
+        "extensions_locked": ext.get("ExtensionInstallBlocklist") == ["*"],
+        "extensions_kept": len(allow) if isinstance(allow, list) else None,
+    }
+
+
+def webshield_dict() -> dict:
+    """The shield's status.json, shape-checked: ``state`` whitelisted (it becomes a
+    CSS class), ``stale`` when the 60 s watch has not written for 5 minutes. Always
+    carries ``chrome`` (Chrome's protection) and ``one_click`` (the sentinel-webshield://
+    switch is installed, so the view can offer a real Turn on / Turn off button)."""
+    path = os.environ.get("AEGIS_WEBSHIELD_STATUS") or WEBSHIELD_STATUS
+    lib = os.environ.get("AEGIS_WEBSHIELD_LIB") or WEBSHIELD_LIB
+    extra = {"chrome": chrome_dict(),
+             "one_click": shutil.which("sentinel-webshield-switch") is not None}
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except FileNotFoundError:
+        installed = os.path.isdir(os.path.dirname(path)) or os.path.exists(lib)
+        return {"installed": installed, "state": "off", "enabled": False, **extra}
+    except (OSError, ValueError) as e:
+        return {"installed": True, "error": f"{e.__class__.__name__}: {e}", **extra}
+    if not isinstance(d, dict):
+        return {"installed": True, "error": "status file is not an object", **extra}
+    d["installed"] = True
+    if d.get("state") not in _WS_STATES:
+        d["state"] = "off"
+    try:
+        d["stale"] = bool(d.get("enabled")) and time.time() - float(d.get("ts", 0)) > 300
+    except (TypeError, ValueError):
+        d["stale"] = True
+    d.update(extra)
+    return d
+
+
 def _json(d) -> bytes:
     try:
         return json.dumps(d, allow_nan=False, default=str).encode("utf-8")
@@ -381,6 +454,11 @@ class _Handler(BaseHTTPRequestHandler):
             return _json(bigfiles_dict(one("path", "~"), one("min", "50MB")))
         if path == "/api/sentinel":
             return _json(sentinel_dict())
+        if path == "/api/intrus":
+            from . import intrus_view
+            return _json(intrus_view.intrus_dict())
+        if path == "/api/webshield":
+            return _json(webshield_dict())
         return None
 
     def do_GET(self):

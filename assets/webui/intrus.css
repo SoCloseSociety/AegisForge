@@ -1,0 +1,92 @@
+/* AegisForge -- "Appareils" (Sentinel OS, lane Intrus). Uses app.css tokens only (themes follow).
+ * Owner rules: content never overflows its card (wrapping rows, min-width:0, overflow-wrap),
+ * long secondary detail behind "Voir plus", calm = sky (no green), a little play (the radar). */
+.dv-hero { display: flex; flex-direction: column; gap: var(--sp-4); margin-bottom: var(--sp-4); }
+.dv-hero-head { display: flex; align-items: center; gap: var(--sp-4); flex-wrap: wrap; min-width: 0; }
+.dv-hero-text { flex: 1 1 220px; min-width: 0; }
+.dv-word { font-size: var(--fs-2xl); font-weight: 700; letter-spacing: -.02em; }
+.dv-sum { color: var(--text-2); overflow-wrap: anywhere; }
+.dv-stale { color: var(--sev-medium); font-size: var(--fs-sm); margin-top: 4px; }
+.dv-radar { position: relative; width: 64px; height: 64px; flex: 0 0 64px; border-radius: 50%; border: 2px solid currentColor; opacity: .95; }
+.dv-radar::after { content: ""; position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; margin: -4px; border-radius: 50%; background: currentColor; }
+.dv-radar i { position: absolute; inset: 0; border-radius: 50%; border: 2px solid currentColor; opacity: 0; animation: dv-ping 3s ease-out infinite; }
+.dv-radar i:nth-child(2) { animation-delay: 1s; }  .dv-radar i:nth-child(3) { animation-delay: 2s; }
+@keyframes dv-ping { 0% { transform: scale(.2); opacity: .7; } 100% { transform: scale(1.15); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .dv-radar i { animation: none; } }
+.dv-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: var(--sp-3); }
+.dv-tile { display: flex; flex-direction: column; gap: 2px; padding: var(--sp-3); border-radius: var(--r-md); border: 1px solid var(--border); background: var(--bg-2); min-width: 0; }
+.dv-n { font-size: var(--fs-2xl); font-weight: 700; line-height: 1.1; }
+.dv-k { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: var(--track-eyebrow); color: var(--muted); font-weight: 600; overflow-wrap: anywhere; }
+.dv-note { font-size: 10.5px; color: var(--faint); }
+.dv-zero .dv-n { color: var(--faint); }
+.dv-calm, .dv-sky { color: var(--sky); }
+.dv-amber { color: var(--amber); }
+.dv-ember { color: var(--action); }
+.dv-bad { color: var(--sev-critical); }
+.dv-pop { color: var(--af-pop, #C084FC); }
+.dv-dim { color: var(--muted); }
+.dv-tile.dv-sky { border-color: var(--tint-sky-line); background: var(--tint-sky); }
+.dv-tile.dv-amber { border-color: var(--tint-amber-line); background: var(--tint-amber); }
+.dv-tile.dv-ember { border-color: var(--tint-ember-line); background: var(--tint-ember); }
+.dv-tile.dv-bad { border-color: var(--tint-bad-line); background: var(--tint-bad); }
+.dv-badge { display: inline-flex; align-items: center; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; padding: 2px 8px; border-radius: var(--r-full); border: 1px solid currentColor; white-space: nowrap; }
+.dv-tag { margin-left: 6px; font-size: 10.5px; color: var(--muted); border: 1px solid var(--border); border-radius: var(--r-full); padding: 1px 6px; white-space: nowrap; }
+.dv-table td.dv-name { white-space: normal; overflow-wrap: anywhere; min-width: 140px; }
+.dv-table td.dv-ip { font-family: var(--font-mono); font-size: var(--fs-xs); }
+.dv-table td.actions { white-space: normal; }
+.dv-table td.actions .btn { margin: 2px 0 2px 4px; }
+.dv-more td { background: var(--bg-2); white-space: normal; overflow-wrap: anywhere; }
+.dv-when { color: var(--faint); font-size: var(--fs-xs); }
+.dv-sensors { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+#view-devices .finding { flex-wrap: wrap; }
+#view-devices .finding .tx { flex: 1 1 200px; overflow-wrap: anywhere; }
+#view-devices .kv > div span:last-child { overflow-wrap: anywhere; }
+@media (max-width: 720px) { #view-devices .two { grid-template-columns: minmax(0, 1fr); } }
+/* les liens-boutons (sentinel-intrus:) ne sont pas soulignes */
+#view-devices a.btn { text-decoration: none; }
+/* jamais plus large que la colonne : grille et cartes peuvent retrecir */
+#view-devices, #view-devices > *, #view-devices .card { min-width: 0; max-width: 100%; }
+/* carte la plus etroite (telephone / fenetre reduite) : chaque appareil devient une carte */
+@media (max-width: 720px) {
+  .dv-table thead { display: none; }
+  .dv-table, .dv-table tbody { display: block; width: 100%; min-width: 0; }
+  .dv-table tr.dv-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  .dv-table tr.dv-row td { display: block; border: 0; padding: 0; max-width: 100%; white-space: normal; min-width: 0; }
+  .dv-table tr.dv-row td.dv-name { flex: 1 1 140px; min-width: 0; }
+  .dv-table tr.dv-row td.actions { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-start; }
+  .dv-table tr.dv-row td.actions .btn { margin: 0; }
+  #view-devices .finding > .btn { margin-left: auto; }
+  #view-devices .kv > div { flex-wrap: wrap; gap: 2px 8px; }
+  .dv-table tr.dv-more { display: block; }
+  .dv-table tr.dv-more td { display: block; }
+  .dv-tiles { grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); }
+}
+#view-devices .chip.dv-on .dot { background: var(--sky); }   /* calme = ciel, pas de vert (regle owner Sentinel OS) */
+/* Protections : deux interrupteurs, un clic pour armer (lien vers la fenetre native) */
+.dv-protect { margin-bottom: var(--sp-4); }
+.dv-prot-list { display: flex; flex-direction: column; gap: var(--sp-3); }
+.dv-prot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-3); padding: var(--sp-3); border-radius: var(--r-md); border: 1px solid var(--border); background: var(--bg-2); min-width: 0; }
+.dv-prot.is-on { border-color: var(--tint-sky-line); background: var(--tint-sky); }
+.dv-prot-ico { flex: 0 0 40px; width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; color: var(--sky); background: var(--tint-sky); border: 1px solid var(--tint-sky-line); }
+.dv-prot-ico .ico, .dv-prot-ico svg { width: 22px; height: 22px; }
+.dv-prot.is-on .dv-prot-ico { color: var(--af-pop, #C084FC); border-color: currentColor; background: transparent; }
+.dv-prot-text { flex: 1 1 140px; min-width: 0; }
+.dv-prot-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.dv-prot-title b { overflow-wrap: anywhere; }
+.dv-prot-line { color: var(--text-2); font-size: var(--fs-sm); overflow-wrap: anywhere; margin-top: 2px; }
+.dv-prot-more { color: var(--muted); font-size: var(--fs-xs); overflow-wrap: anywhere; margin-top: 6px; }
+.dv-prot-act { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
+.dv-pill { display: inline-flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; padding: 2px 8px 2px 3px; border-radius: var(--r-full); border: 1px solid var(--border-strong); color: var(--muted); white-space: nowrap; }
+.dv-knob { width: 22px; height: 12px; border-radius: 999px; background: var(--border-strong); position: relative; flex: 0 0 22px; transition: background var(--dur-base); }
+.dv-knob::after { content: ""; position: absolute; top: 2px; left: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--text); transition: transform var(--dur-base) var(--ease-out); }
+.dv-pill.is-on { color: var(--af-pop, #C084FC); border-color: currentColor; }
+.dv-pill.is-on .dv-knob { background: var(--af-pop, #C084FC); }
+.dv-pill.is-on .dv-knob::after { transform: translateX(10px); }
+#view-devices a.btn.dv-go { background: var(--sky); border-color: var(--sky); color: var(--af-ground, #070A0F); font-weight: 600; }
+#view-devices a.btn.dv-go:hover { filter: brightness(1.08); transform: translateY(-1px); }
+#view-devices a.btn.dv-go .ico svg { width: 14px; height: 14px; }
+.dv-learn { display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: var(--fs-sm); margin-bottom: var(--sp-3); overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .dv-prot-act { flex: 1 1 100%; margin-left: 0; }
+  #view-devices a.btn.dv-go { flex: 1 1 auto; }
+}

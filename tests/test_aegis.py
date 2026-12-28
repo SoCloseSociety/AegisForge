@@ -954,6 +954,7 @@ class TestSampleCommand:
 
     def test_find_macmon_probes_path_then_the_well_known_homes(self, tmp_path, monkeypatch):
         monkeypatch.setattr(sentinel.shutil, "which", lambda name: None)
+        monkeypatch.setattr(sentinel, "_AEGIS_CANDIDATES", ())
         monkeypatch.setattr(sentinel, "_MACMON_CANDIDATES", (str(tmp_path / "nope"), str(tmp_path / "macmon")))
         assert sentinel.find_macmon() is None
         # The well-known-homes fallback gates on os.access(X_OK) -- a POSIX exec

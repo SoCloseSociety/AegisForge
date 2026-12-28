@@ -307,7 +307,16 @@ _NEVER_TOUCH_CMD = (
     "com.docker", "docker", "colima", "limactl", "qemu",
     "virtualization", "vmware", "parallels",           # VMs + containers
 )
-_NEVER_TOUCH_NAME_EXACT = {"sh", "zsh", "bash", "fish", "login", "tmux", "screen", "claude", "codex", "ollama", "utm"}
+_NEVER_TOUCH_NAME_EXACT = {"sh", "zsh", "bash", "fish", "login", "tmux", "screen", "claude", "codex", "ollama", "utm",
+                           # an operation in progress: cutting it can corrupt a repo, a copy, a package
+                           # database or a server's data, so it always needs an explicit override
+                           "git", "ssh", "scp", "sftp", "rsync", "rclone", "adb", "fastboot",
+                           "apt", "apt-get", "dpkg", "unattended-upgr", "dnf", "rpm", "pacman", "flatpak", "snapd",
+                           "brew", "msiexec.exe", "trustedinstaller.exe", "tiworker.exe", "winget.exe",
+                           "git.exe", "ssh.exe", "robocopy.exe",
+                           "postgres", "postgres.exe", "mysqld", "mariadbd", "redis-server", "mongod", "sqlite3",
+                           "pg_dump", "pg_restore", "mysqldump", "qdrant",
+                           "dd", "mkfs", "fsck", "borg", "restic"}
 _NEVER_TOUCH_NAME_PREFIX = ("code helper", "visual studio code", "code -", "electron", "cursor",
                             "zed", "xcode", "terminal", "iterm", "ghostty", "warp", "alacritty", "kitty")
 # System binaries: never automation, never a leak.
@@ -326,6 +335,23 @@ _HOME_PROTECTED = tuple(
     (os.path.join(os.path.expanduser("~"), d, "").replace("\\", "/").lower())
     for d in (".claude", ".codex", ".cursor", ".vscode", ".ollama", ".macmon")
 )
+
+
+# The account name is not evidence: with a login called "sentinel" (the Sentinel OS
+# default) every path under /home/sentinel/ matched the "sentinel" pattern, so no
+# process started from the home directory was ever eligible.
+_HOME_ROOTS = tuple(sorted({
+    h.replace("\\", "/").rstrip("/").lower() + "/"
+    for h in (os.path.expanduser("~"), os.path.realpath(os.path.expanduser("~")))
+    if len(h) > 1
+}, key=len, reverse=True))
+
+
+def _without_home(hay: str) -> str:
+    """`hay` ('/'-separated, lowercase) with the home prefix folded to '~/'."""
+    for root in _HOME_ROOTS:
+        hay = hay.replace(root, "~/")
+    return hay
 
 
 def _home_protected_name(pref: str) -> str:
@@ -387,8 +413,9 @@ def never_touch(p: dict):
     # Normalize path separators to '/': the patterns below are forward-slash, but a
     # Windows cmdline/exe uses '\' -- without this a protected path would be missed off macOS.
     hay = ((p.get("cmd") or "") + " " + (p.get("exe") or "")).replace("\\", "/").lower()
+    folded = _without_home(hay)
     for pat in _NEVER_TOUCH_CMD:
-        if pat in hay:
+        if pat in folded:
             return f"protected ({pat})"
     for pref in _HOME_PROTECTED:
         if pref in hay:

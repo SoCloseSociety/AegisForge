@@ -154,7 +154,8 @@ def eligible(p: dict, cfg: dict, self_pids=(), units=None, me: str | None = None
     nl = name.lower()
     if nl in aegis._NEVER_TOUCH_NAME_EXACT or nl.startswith(aegis._NEVER_TOUCH_NAME_PREFIX):
         return False, "protected name (engine never-touch)"
-    cmd = (p.get("cmd") or "").lower()
+    # home folded to "~": a login named "sentinel" must not match the engine's own pattern
+    cmd = aegis._without_home((p.get("cmd") or "").replace("\\", "/").lower())
     for s in _list(cfg, "guard_protect_cmd") + [x.lower() for x in aegis._NEVER_TOUCH_CMD]:
         if s and s in cmd:
             return False, f"protected command ({s})"

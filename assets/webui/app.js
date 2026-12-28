@@ -69,6 +69,8 @@ const ICONS = {
   down: "M8 4v8 M4.5 8.5 8 12l3.5-3.5",
   flat: "M3 8h10",
   inbox: "M2 9l2-6h8l2 6v4H2z M2 9h3.5l1 2h3l1-2H14",
+  radar: "M8 2a6 6 0 1 0 6 6 M8 5a3 3 0 1 0 3 3 M8 8l4.5-4.5 M8 7.2a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6z",
+  globe: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2z M2 8h12 M8 2c2 1.8 2 10.2 0 12 M8 2c-2 1.8-2 10.2 0 12",
   mark: { box: 48, d: "M24 6 38 11V24C38 32 32 38 24 42 16 38 10 32 10 24V11Z M24 15.5 30.5 19.25V26.75L24 30.5 17.5 26.75V19.25Z M18 34.5H30" },
 };
 function icon(name) {
@@ -185,7 +187,7 @@ function infoLine(text) { return h("div", { class: "info" }, ico("info"), h("spa
 
 // ── navigation ──────────────────────────────────────────────────────────
 const views = {};
-const VIEW_ORDER = ["overview", "processes", "clean", "security", "docker", "disk", "sentinel"];
+const VIEW_ORDER = ["overview", "processes", "clean", "security", "docker", "disk", "sentinel", "web"];
 let current = "overview";
 function go(name) {
   current = name;
@@ -205,7 +207,7 @@ $("nav").addEventListener("keydown", (e) => {
   if (j == null) return;
   e.preventDefault(); items[j].focus(); go(items[j].dataset.view);
 });
-// 1..7 jump to a section (not while typing, not while a dialog is open)
+// 1..8 jump to a section (not while typing, not while a dialog is open)
 document.addEventListener("keydown", (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey || !$("modal").hidden) return;
   const t = e.target, typing = t && (t.tagName === "INPUT" || t.tagName === "SELECT" || t.tagName === "TEXTAREA" || t.isContentEditable);
@@ -638,12 +640,151 @@ async function autoToggle(key, on, sw) {
 views.sentinel = { enter() { loadSentinel(); } };
 
 // ── boot ────────────────────────────────────────────────────────────────
+// ── Web shield (Sentinel OS bouclier web): read-only view of its status file ──
+// This GET-only server never mutates anything. The Turn on / Turn off / Allow
+// buttons are LINKS to the sentinel-webshield:// scheme: the native window hands
+// a non-web scheme to the system, i.e. sentinel-webshield-switch, which asks the
+// owner to confirm (native dialog) before polkit runs the root helper.
+const ws = { data: null, busy: false };
+const WS_LINK = "sentinel-webshield://";
+const WS_STATE = {
+  protected: ["ok", "Shield up", "Every lookup goes through the shield."],
+  degraded: ["warn", "Shield up, with a catch", "Still filtering -- one thing needs a look."],
+  bypassed: ["fail", "Shield bypassed", "Something answers DNS behind the shield's back."],
+  down: ["fail", "Shield down", "Quad9 is answering alone (malware filter only)."],
+  off: ["", "Shield off", "Malware, phishing and scam sites still load on this PC."],
+};
+function wsAgo(ts) { if (!ts) return "never"; return fmtAge(Math.max(0, Math.round(Date.now() / 1000 - ts))) + " ago"; }
+function wsBadge(kind, label) { return h("span", { class: "badge ws-kind ws-" + (kind || "other") }, label || kind || "?"); }
+function wsAllowFunnel(domain) {
+  confirmModal({ title: `Allow ${domain}?`, ok: "Got it", danger: false, body: [
+    h("p", null, "Allowing changes the shield for the whole PC, so it needs the owner's click outside this window."),
+    h("ol", { class: "ws-steps" },
+      h("li", null, "Click the ", h("b", null, "Site bloque"), " notification in the bell: it asks Allow 24 h / Always."),
+      h("li", null, "Or in a terminal: ", h("code", { class: "ws-code" }, `sentinel-webshield-allow-ui ${domain}`))),
+    infoLine("Only allow a site you know. Every allow is logged and notified, 20 per hour at most."),
+  ] });
+}
+function wsAllowBtn(domain, oneClick) {
+  if (oneClick) return h("a", { class: "btn btn-xs btn-ghost", href: WS_LINK + "allow/" + encodeURIComponent(domain), title: "Opens the Site bloque dialog: Allow 24 h / Always / Keep blocked" }, "Allow...");
+  return h("button", { class: "btn btn-xs btn-ghost", type: "button", onclick: () => wsAllowFunnel(domain) }, "Allow...");
+}
+function wsRow(label, value, good) {
+  return h("div", { class: "ws-item" }, h("div", { class: "ws-dom ws-label ws-wrap" }, label),
+    h("div", { class: "ws-meta" }, h("span", { class: "badge " + (good === true ? "badge-ok" : good === false ? "badge-warn" : "") }, value)));
+}
+function renderChrome(c) {
+  const box = clear($("ws-chrome"));
+  c = c || {};
+  $("ws-chrome-note").textContent = c.on ? "protection on" : "no Sentinel policy";
+  if (!c.on) { box.appendChild(emptyState("globe", "Chrome runs on its own settings", "Sentinel OS: sudo bash install-webshield.sh --install sets the Chrome protection.")); return; }
+  box.appendChild(h("div", { class: "ws-list" },
+    wsRow("Safe Browsing", c.safe_browsing === "enhanced" ? "Enhanced" : c.safe_browsing, c.safe_browsing === "enhanced"),
+    wsRow("Malicious downloads", c.malicious_downloads_blocked ? "Blocked" : "Allowed", !!c.malicious_downloads_blocked),
+    wsRow("Password leak check", c.leak_detection ? "On" : "Off", !!c.leak_detection),
+    wsRow("Secure DNS", c.doh_off ? "Through the shield" : "Chrome's own setting", null),
+    wsRow("Extensions", c.extensions_locked ? `Locked to ${c.extensions_kept} kept` : "Yours, all kept", null)));
+  box.appendChild(h("details", { class: "more" }, h("summary", null, "Voir plus : how it works"), h("ul", null,
+    h("li", { class: "ws-wrap" }, "A warning page stays clickable through (Continue anyway): a false alarm never blocks work. .apk, .deb and .sh files still download."),
+    h("li", { class: "ws-wrap" }, "Secure DNS is switched off only while the shield is up, so Chrome cannot go around it."),
+    h("li", { class: "ws-wrap" }, h("code", { class: "ws-code" }, "sudo sentinel-webshield extensions lock|unlock")))));
+}
+function renderWeb() {
+  const d = ws.data, hero = clear($("ws-hero")), stats = clear($("ws-stats"));
+  if (!d) return;
+  renderChrome(d.chrome);
+  if (d.installed === false) {
+    hero.appendChild(emptyState("globe", "The web shield is not installed on this PC", "Sentinel OS: sudo bash install-webshield.sh --install"));
+    ["ws-top", "ws-sources", "ws-allow"].forEach((id) => clear($(id)));
+    return;
+  }
+  if (d.error) { hero.appendChild(errBox("shield status: " + d.error, loadWeb)); return; }
+  const off = d.state === "off" || !d.enabled;
+  const [tone_, title, line] = off ? WS_STATE.off : (WS_STATE[d.state] || WS_STATE.off), t = d.today || {};
+  const sites = t.sites || 0;
+  const quip = off ? line
+    : sites ? `${sites} shady site${sites === 1 ? "" : "s"} bounced today. ` + line
+    : `Quiet day: nothing to bounce. ` + line;
+  hero.appendChild(h("div", { class: "ws-hero-row" },
+    h("div", { class: "ws-shield ws-tone-" + (tone_ || "off") }, ico("shield")),
+    h("div", { class: "ws-hero-txt" }, h("div", { class: "ws-title" }, title), h("div", { class: "muted ws-wrap" }, quip),
+      !off && d.stale ? h("div", { class: "warn" }, `Last check ${wsAgo(d.ts)}: the 60 s watch is not running.`) : null)));
+  if (off) {
+    hero.appendChild(h("div", { class: "ws-cta-box" },
+      h("ul", { class: "ws-promise" },
+        h("li", null, "Blocks malware, phishing and scam sites for the whole PC, before they load"),
+        h("li", null, "Your work sites stay open (SoClose, clients, Google, Meta, TikTok...)"),
+        h("li", null, "Wi-Fi, mesh and SSH are not touched; it undoes itself if a check fails")),
+      d.one_click
+        ? h("div", { class: "ws-cta-row" }, h("a", { class: "btn btn-primary ws-cta", href: WS_LINK + "on" }, ico("shield"), "Turn on the shield"),
+            h("span", { class: "muted ws-wrap" }, "You confirm once. Turn it off here in one click."))
+        : h("div", { class: "muted ws-wrap" }, "Turn it on: ", h("code", { class: "ws-code" }, "sudo sentinel-webshield enable"))));
+  }
+  const reasons = d.reasons || [];
+  const more = [];
+  if (!off && reasons.length) more.push(h("ul", null, reasons.map((r) => h("li", { class: "ws-wrap" }, r))));
+  if (!off) more.push(d.one_click
+    ? h("div", { class: "ws-cta-row" }, h("a", { class: "btn btn-sm btn-ghost", href: WS_LINK + "off" }, "Turn off the shield"), h("span", { class: "muted ws-wrap" }, "Back to the router's DNS; Chrome keeps its protection."))
+    : h("div", { class: "muted ws-wrap" }, "Turn off: ", h("code", { class: "ws-code" }, "sudo sentinel-webshield-rollback")));
+  if (more.length) hero.appendChild(h("details", { class: "more ws-reasons" }, h("summary", null, reasons.length && !off ? `Voir plus : why (${reasons.length}), turn off` : "Voir plus : turn off"), more));
+  if (!off) {
+    const pct = t.queries ? Math.round(1000 * (t.blocked || 0) / t.queries) / 10 : 0;
+    [["blocked requests", t.blocked || 0, (t.blocked ? "warm" : "")], ["lookups today", t.queries || 0], ["share blocked", `${pct}%`], ["lists on", (d.sources || []).filter((x) => x.enabled).length]]
+      .forEach(([k, v, cls]) => stats.appendChild(h("div", { class: "stat" }, h("div", { class: "k" }, k), h("div", { class: "v " + (cls || "") }, String(v)))));
+  }
+  // top blocked domains
+  const top = d.top || [], tb = clear($("ws-top"));
+  $("ws-top-note").textContent = top.length ? `${top.length} site${top.length === 1 ? "" : "s"}` : "";
+  if (!top.length) tb.appendChild(emptyState("shield", off ? "Nothing to show yet" : "Nothing blocked today", off ? "Blocked sites show up here once the shield is on." : "Every lookup today was clean -- or the shield has not seen traffic yet."));
+  else tb.appendChild(h("div", { class: "ws-list" }, top.map((x) => h("div", { class: "ws-item" },
+    h("div", { class: "ws-dom ws-wrap" }, x.domain),
+    h("div", { class: "ws-meta" }, wsBadge((d.sources || []).find((s) => s.name === x.source)?.kind, x.label), h("span", { class: "muted" }, `${x.count}x · ${wsAgo(x.last)}`),
+      wsAllowBtn(x.domain, d.one_click))))));
+  const recent = d.recent || [];
+  if (recent.length) tb.appendChild(h("details", { class: "more" }, h("summary", null, `Voir plus : last ${recent.length} blocks`), h("ul", { class: "ws-recent" }, recent.map((r) => h("li", { class: "ws-wrap" }, `${new Date(r.ts * 1000).toLocaleTimeString()}  ${r.domain}  (${r.label}, ${r.qtype})`)))));
+  // lists
+  const sl = clear($("ws-sources"));
+  if (!(d.sources || []).length) sl.appendChild(h("div", { class: "muted ws-wrap" }, off ? "URLhaus (malware), Phishing Army (phishing) and HaGeZi (threats) load when the shield turns on. Ad lists stay off: they would break ad and pixel work." : "No list read yet."));
+  else sl.appendChild(h("div", { class: "ws-list" }, (d.sources || []).map((s) => h("div", { class: "ws-item" + (s.enabled ? "" : " ws-off") },
+    h("div", { class: "ws-dom ws-wrap" }, s.label || s.name),
+    h("div", { class: "ws-meta" },
+      h("span", { class: "badge " + (!s.enabled ? "" : s.status === "ok" ? "badge-ok" : s.status === "rejected" || s.status === "fetch_failed" ? "badge-warn" : "") }, s.enabled ? (s.status || "?") : "off"),
+      h("span", { class: "muted" }, s.enabled ? `${(s.entries || 0).toLocaleString()} names · ${wsAgo(s.updated)}` : (s.kind === "ads" ? "off: would break ad / pixel work" : "off")))))));
+  sl.appendChild(h("details", { class: "more" }, h("summary", null, "Voir plus : upstream + switches"), h("ul", null,
+    (d.upstream || ["Quad9 9.9.9.9 (DNS-over-TLS)", "Cloudflare 1.1.1.2 (DNS-over-TLS)"]).map((u) => h("li", { class: "ws-wrap" }, u)),
+    h("li", { class: "ws-wrap" }, h("code", { class: "ws-code" }, "sudo sentinel-webshield source <name> on|off")))));
+  // allow-list
+  const al = clear($("ws-allow")), a = d.allow || {}, users = a.user || [];
+  $("ws-allow-note").textContent = a.baseline ? `${a.baseline} built-in work domains` : "built-in work domains";
+  if (!users.length) al.appendChild(h("div", { class: "muted ws-wrap" }, "SoClose, clients, Google, Meta, TikTok, X, Reddit... are never blocked. A site you allow from a notification shows up here with its expiry."));
+  else al.appendChild(h("div", { class: "ws-list" }, users.map((u) => h("div", { class: "ws-item" },
+    h("div", { class: "ws-dom ws-wrap" }, u.domain),
+    h("div", { class: "ws-meta" }, h("span", { class: "badge badge-sky" }, u.until ? `until ${new Date(u.until * 1000).toLocaleString()}` : "always"), h("span", { class: "muted ws-wrap" }, u.by || ""))))));
+  al.appendChild(h("details", { class: "more" }, h("summary", null, "Voir plus : manage from a terminal"), h("ul", null,
+    h("li", null, h("code", { class: "ws-code" }, "sudo sentinel-webshield allow <domain> --for 1h|24h|7j|always")),
+    h("li", null, h("code", { class: "ws-code" }, "sudo sentinel-webshield unallow <domain>")),
+    h("li", null, h("code", { class: "ws-code" }, "sentinel-webshield check <domain>")),
+    h("li", null, h("code", { class: "ws-code" }, "sudo sentinel-webshield-rollback")))));
+}
+async function loadWeb() {
+  if (ws.busy) return; ws.busy = true;
+  if (!ws.data) show($("ws-hero"), working("reading the shield..."), skeleton(2));
+  try { ws.data = await get("/api/webshield"); renderWeb(); $("ws-note").textContent = `read ${new Date().toLocaleTimeString()}`; }
+  catch (e) { show($("ws-hero"), errBox("web shield: " + e.message, loadWeb)); }
+  finally { ws.busy = false; }
+}
+$("ws-refresh").addEventListener("click", loadWeb);
+views.web = { enter() { loadWeb(); } };
+
 (async function boot() {
   show($("health"), h("div", { class: "ring skel-ring", "aria-hidden": "true" }), skeleton(5, "grow"));
   show($("findings"), skeleton(3)); show($("alerts"), skeleton(3));
   await pullHistory(); await tick();
   setInterval(tick, 5000); setInterval(pullHistory, 30000);
   let start = "overview"; try { start = localStorage.getItem("af.view") || "overview"; } catch (e) { /* private mode */ }
+  // aegis-app --view <name> opens the window on a view (#web from a shield notification)
+  const want = (location.hash || "").replace(/^#/, "");
+  if (want && VIEW_ORDER.includes(want)) start = want;
   go(views[start] ? start : "overview");
   // once the bridge state is known, re-render the views whose buttons depend on it
   const reflow = () => { if (current === "processes") renderProcs(); if (current === "clean") renderClean(); if (current === "docker") renderDocker(); if (current === "sentinel") renderSentinel(); };

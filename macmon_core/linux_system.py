@@ -419,7 +419,17 @@ def health_checks(h: Host | None = None) -> list[dict]:
     st_root = h.stat("/")
     if st_root:
         seen_dev.add(st_root.st_dev)
-    for mp in ("/home", "/persist"):
+    # owner 19/12 : TOUS les volumes reels (un /data SATA, un /srv/nvme LUKS, un disque USB), plus seulement /home et
+    # /persist ; dedoublonnes par peripherique (st_dev), /boot et les pseudo-systemes exclus.
+    real_fs = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "zfs", "exfat", "ntfs", "ntfs3", "vfat", "fuseblk"}
+    points = ["/home", "/persist"]
+    for line in (h.read("/proc/mounts") or "").splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[2] in real_fs:
+            mp0 = parts[1].replace("\\040", " ")
+            if not mp0.startswith(("/boot", "/snap", "/var/lib/docker")) and mp0 not in points:
+                points.append(mp0)
+    for mp in points:
         st = h.stat(mp)
         if not st or st.st_dev in seen_dev:
             continue

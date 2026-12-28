@@ -118,6 +118,8 @@ class TestLauncherProbe:
         assert sentinel.find_macmon() == aegis
 
     def test_an_unrelated_aegis_is_never_scheduled(self, tmp_path, monkeypatch):
+        # A machine with AegisForge installed (Sentinel OS) has a real one in /usr/local/bin.
+        monkeypatch.setattr(sentinel, "_AEGIS_CANDIDATES", ())
         other = _exe(tmp_path / "aegis", "#!/bin/sh\necho some other aegis tool\n")
         legacy = _exe(tmp_path / "macmon", "#!/bin/bash\nexec /x/python /x/macmon.py \"$@\"\n")
         monkeypatch.setattr(sentinel.shutil, "which",
