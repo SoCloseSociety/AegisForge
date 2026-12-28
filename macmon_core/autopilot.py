@@ -33,12 +33,13 @@ MAX_AUTOPILOT_LOG_SIZE = 5 * 1024 * 1024  # 5 MB
 # ── Autopilot Daemon ─────────────────────────────────────────────────────
 
 def run_autopilot(start: bool = False, stop: bool = False, status: bool = False, log: bool = False):
-    from .platform_compat import IS_LINUX
-    if IS_LINUX:
-        # Linux equivalent: the sentinel timer + its guard ARE the autopilot
+    from .platform_compat import IS_LINUX, IS_WINDOWS
+    if IS_LINUX or IS_WINDOWS:
+        # Linux / Windows equivalent: the sentinel timer + its guard ARE the autopilot
         # (60 s sampler, trend alerts, safe allow-listed remediation).
         from . import sentinel
-        console.print("[dim]On Linux the autopilot is the sentinel (systemd --user timer) + its guard.[/]")
+        console.print("[dim]On Windows the autopilot is the sentinel (Task Scheduler).[/]" if IS_WINDOWS else
+                      "[dim]On Linux the autopilot is the sentinel (systemd --user timer) + its guard.[/]")
         sentinel.run_sentinel(install_flag=start, uninstall_flag=stop, status=status or not (start or stop or log),
                               log=log)
         return

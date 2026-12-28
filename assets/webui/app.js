@@ -356,6 +356,7 @@ const ps = { rows: [], busy: false, timer: null };
 function catBadge(c) { return h("span", { class: "badge " + ({ ide: "badge-sky", llm: "badge-ember", docker: "badge-sky", browser: "" }[c] || "") }, c); }
 function skeletonRows(n, cols) { return Array.from({ length: n }, () => h("tr", { "aria-hidden": "true" }, Array.from({ length: cols }, () => h("td", null, h("span", { class: "skel-line" }))))); }
 function renderProcs() {
+  if (ps.total == null) return;   // nothing read yet: keep the placeholder, an empty table would be a lie
   const q = ($("ps-search").value || "").trim().toLowerCase();
   const rows = ps.rows.filter((p) => !q || p.name.toLowerCase().includes(q) || String(p.pid) === q || p.category.includes(q));
   const tb = clear($("ps-rows"));
@@ -395,10 +396,10 @@ async function signalFunnel(verb, p) {
   const VERB = { kill: ["Kill", "Sends SIGTERM (graceful, never SIGKILL). The process may save state and exit; a stuck one may ignore it."], suspend: ["Suspend", "Sends SIGSTOP: the process freezes (and its windows stop responding) until you Resume it."], resume: ["Resume", "Sends SIGCONT: the process continues where it was frozen."] }[verb];
   const body = [kvRows([["process", g.name], ["pid", g.pid], ["user", g.user], ["command", g.cmd]]), infoLine(VERB[1])];
   if (g.in_service === true) body.push(h("div", { class: "warn" }, "This process (or a child) has an open or listening socket: something may be talking to it right now."));
-  if (g.guard) body.push(h("div", { class: "warn" }, `Guarded (${g.guard}): AegisForge would never touch this on its own -- it looks like a live workload, an agent, the fleet or a user app.`));
-  const { ok, acked } = await confirmModal({ title: `${VERB[0]} ${g.name} (PID ${g.pid})?`, body, ok: VERB[0], danger: verb !== "resume", ack: g.guard ? "I understand: I am doing this by hand, on a guarded process." : null });
+  if (g.guard) body.push(h("div", { class: "warn" }, "AegisForge would never touch this one on its own: it looks like work in progress."));
+  const { ok, acked } = await confirmModal({ title: `${VERB[0]} ${g.name}?`, body, ok: VERB[0], danger: verb !== "resume", ack: g.guard ? "I understand: I am doing this by hand, on a guarded process." : null });
   if (!ok) return;
-  toast(`${VERB[0]}ing ${g.name}...`, "warn", 1500);
+  toast(`Asking ${g.name}...`, "warn", 1500);
   try {
     // (pid, create_time, override): the guard's own "ct" is echoed back so a
     // recycled PID is refused server-side; override only matters when guarded.
@@ -408,7 +409,7 @@ async function signalFunnel(verb, p) {
   setTimeout(loadProcs, 900);
 }
 $("ps-purge").addEventListener("click", async () => {
-  const { ok } = await confirmModal({ title: "Purge inactive RAM?", ok: "Purge", danger: false, body: [h("p", null, "Runs ", h("code", null, "sudo -n purge"), ". Non-destructive: it flushes inactive memory and the disk cache (apps may feel cold for a moment). It never prompts -- it fails fast unless ", h("code", null, "aegis sentinel --setup-purge"), " installed the sudoers rule.")] });
+  const { ok } = await confirmModal({ title: "Free inactive memory?", ok: "Free it", danger: false, body: [h("p", null, "Nothing is closed. Apps may feel slower for a moment.")] });
   if (!ok) return;
   try { const r = await api("purge_ram"); toast(r.detail || "done", r.ok ? "ok" : "bad", 6000); } catch (e) { toast(e.message, "bad"); }
 });
@@ -524,7 +525,7 @@ $("q-go").addEventListener("click", async () => {
   let g; try { g = await api("process_guard", pid); } catch (e) { toast(e.message, "bad"); return; }
   if (!g.ok) { $("q-note").textContent = g.detail || "refused"; toast(g.detail || "refused", "bad"); return; }
   const body = [kvRows([["process", g.name], ["pid", g.pid], ["user", g.user], ["command", g.cmd]]), h("div", { class: "warn" }, "Kills the process (SIGTERM, then SIGKILL if it survives 1s) and adds its binary to the application firewall's block list (needs sudo; inbound only). The firewall step reports honestly if sudo needs a password.")];
-  if (g.guard) body.push(h("div", { class: "warn" }, `Guarded (${g.guard}): AegisForge would never touch this on its own -- it looks like a live workload, an agent, the fleet or a user app.`));
+  if (g.guard) body.push(h("div", { class: "warn" }, "AegisForge would never touch this one on its own: it looks like work in progress."));
   // Quarantine escalates (SIGTERM -> SIGKILL + firewall block), so it runs the
   // same funnel as kill: the acknowledgement is always required, and on a
   // guarded process it is what the bridge needs as `override`.

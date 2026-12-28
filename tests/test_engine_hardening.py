@@ -211,13 +211,10 @@ class TestDirSizeWalker:
         # NEVER a following stat() / is_file() -- the whole point of the one-pass
         # walk (the legacy form cost an extra stat + is_file per entry).
         assert [p for p in stats if str(p).startswith(root)] == []
-        # No entry is lstat'd more than once. (os.walk's own dir islink-guard
-        # lstat is platform-dependent -- POSIX lstats each dir, Windows reads it
-        # from the scandir cache -- so pin "no double lstat", not files+dirs.)
-        assert len(under) == len(set(under))
-        # every regular file under the tree was lstat'd exactly once by dir_size
+        # Every regular file is lstat'd exactly once. (Directories are not pinned:
+        # os.walk's islink guard and the Windows junction guard may each lstat one.)
         walked_files = {os.path.join(r, f) for r, _dirs, files in os.walk(a) for f in files}
-        assert walked_files <= set(under)
+        assert sorted(p for p in under if p in walked_files) == sorted(walked_files)
 
     def test_missing_or_file_path_is_zero(self, tmp_path):
         assert utils.dir_size(tmp_path / "nope") == 0
@@ -227,7 +224,8 @@ class TestDirSizeWalker:
 
 
 class TestCleanerScansWalker:
-    def test_scan_old_files_keeps_the_guards(self, tmp_path):
+    def test_scan_old_files_keeps_the_guards(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(cleaner, "IS_WINDOWS", False)   # creation time counts there: test_windows_parity.py
         d = tmp_path / "logs"
         (d / "sub").mkdir(parents=True)
         old = time.time() - 30 * 86400
@@ -548,7 +546,7 @@ class TestEngineSubprocessCallsAreNonInteractive:
     # Deliberately interactive (inherit the TTY): the editor, `docker stats`,
     # the sudo visudo/install pair, and the CLI re-entry wrapper.
     ALLOWED = {
-        ("config.py", "subprocess.run(shlex.split(editor)"),
+        ("config.py", "subprocess.run(argv + [str(CONFIG_PATH)]"),
         ("docker_mgr.py", '["docker", "stats"'),
         ("sentinel.py", '["sudo", "visudo"'),
         ("sentinel.py", '["sudo", "install"'),

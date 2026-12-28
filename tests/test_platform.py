@@ -163,18 +163,6 @@ class TestDirs:
         assert pc.temp_dirs() == []
 
 
-# -- _escape_ps -----------------------------------------------------------
-
-class TestEscapePs:
-    def test_single_quote_is_doubled(self):
-        assert pc._escape_ps("x'y") == "x''y"
-        assert pc._escape_ps("lancez 'macmon sentinel'") == \
-            "lancez ''macmon sentinel''"
-
-    def test_no_quote_unchanged(self):
-        assert pc._escape_ps("plain") == "plain"
-
-
 # -- dns_flush_cmds -------------------------------------------------------
 
 class TestDnsFlushCmds:

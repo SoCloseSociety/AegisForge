@@ -642,16 +642,18 @@ class TestSentinelPrefersPythonw:
         monkeypatch.setattr(sentinel, "IS_MAC", False)
         monkeypatch.setattr(sentinel, "IS_WINDOWS", True)
         monkeypatch.setattr(sentinel, "_sample_cmd", lambda: [str(py), "macmon.py", "sentinel", "--sample"])
-        seen = []
+        monkeypatch.setattr(sentinel, "MACMON_DIR", tmp_path)
+        seen, xml = [], []
 
         def run(argv, **kw):
             seen.append(argv)
+            xml.append(open(argv[argv.index("/xml") + 1], encoding="utf-16").read())
             return types.SimpleNamespace(returncode=0, stderr="", stdout="")
         monkeypatch.setattr(sentinel.subprocess, "run", run)
         ok, _ = sentinel._schedule_install()
         assert ok
-        tr = seen[0][seen[0].index("/tr") + 1]
-        assert str(pyw) in tr and "python.exe" not in tr.replace("pythonw.exe", "")
+        assert len(seen) == 1
+        assert str(pyw) in xml[0] and "python.exe" not in xml[0].replace("pythonw.exe", "")
 
 
 class TestAegisHomeProtectedIsOsAgnostic:

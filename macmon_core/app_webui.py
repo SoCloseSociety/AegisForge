@@ -170,11 +170,14 @@ def security_dict() -> dict:
     # tools: off macOS they all read "could not check" and the tab would show a
     # confident ~95/100 on a box whose firewall/encryption were never inspected.
     # Gate it like the CLI (security.run_security) instead of pretending.
-    from .platform_compat import IS_LINUX
-    if IS_LINUX:
-        from . import linux_security
+    from .platform_compat import IS_LINUX, IS_WINDOWS
+    if IS_LINUX or IS_WINDOWS:
+        if IS_WINDOWS:
+            from . import windows_security as os_security
+        else:
+            from . import linux_security as os_security
         with engine_call():
-            r = linux_security.audit()
+            r = os_security.audit()
         return {"score": r["score"], "findings": r["findings"], "coverage": r["coverage"], "at": time.time()}
     msg = require_os("macOS")
     if msg:

@@ -10,7 +10,7 @@ import psutil
 from rich.panel import Panel
 from rich.table import Table
 
-from .platform_compat import IS_LINUX, IS_MAC, load_average, root_disk_path
+from .platform_compat import IS_LINUX, IS_MAC, IS_WINDOWS, load_average, root_disk_path
 from .utils import (
     console,
     dir_size,
@@ -218,6 +218,14 @@ def _run_all_checks() -> list[dict]:
         except Exception:
             pass
 
+    # Windows rows: pending restart, other fixed drives, drive health, broken startup items.
+    if IS_WINDOWS:
+        try:
+            from . import windows_system
+            checks.extend(windows_system.health_checks())
+        except Exception:
+            pass
+
     # macOS updates (macOS only -- softwareupdate/defaults)
     if IS_MAC:
         updates = _check_macos_updates()
@@ -233,6 +241,7 @@ def _run_all_checks() -> list[dict]:
 
 
 def _calculate_score(checks: list[dict]) -> int:
+    checks = [c for c in checks if c["status"] != "unknown"]   # not read = not scored
     total = len(checks)
     if total == 0:
         return 100
@@ -414,7 +423,7 @@ def _save_report(score: int, checks: list[dict]):
     for c in checks:
         lines.append(f"[{c['status'].upper()}] {c['name']}: {c['detail']}")
 
-    path.write_text("\n".join(lines))
+    path.write_text("\n".join(lines), encoding="utf-8")
     console.print(f"[green]Report saved to {path}[/]")
 
 
@@ -422,7 +431,7 @@ def run_report(full: bool = False, tail: bool = False, save: bool = False):
     if tail:
         from .utils import LOG_PATH
         if LOG_PATH.exists():
-            lines = LOG_PATH.read_text().splitlines()
+            lines = LOG_PATH.read_text(encoding="utf-8", errors="replace").splitlines()
             console.print(Panel("\n".join(lines[-20:]), title="Last 20 Log Events", border_style="dim"))
         else:
             console.print("[dim]No log file found.[/]")

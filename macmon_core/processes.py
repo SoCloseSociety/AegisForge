@@ -1,5 +1,6 @@
 """Process manager, sweep, and port management for macmon."""
 
+import functools
 import json
 import os
 import signal
@@ -16,6 +17,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 from .config import load_config
+from .platform_compat import IS_WINDOWS
 from .utils import (
     CATEGORY_EMOJI,
     categorize_process,
@@ -42,6 +44,8 @@ def collect_processes(filter_cat: str = None, sort_by: str = "cpu") -> list[dict
         try:
             info = p.info
             name = info["name"] or ""
+            if info["pid"] == 0 and name == "System Idle Process":
+                continue   # Windows: its "CPU" is the idle time, it topped every list
             cat = categorize_process(name)
             if filter_cat and cat != filter_cat:
                 continue
@@ -159,12 +163,52 @@ _PROTECTED_NAMES = {
 }
 
 
+# Windows: ending one of these logs the user out, bluescreens or blinds the machine.
+# Kept apart from the set above: "registry" or "system" is an ordinary name elsewhere.
+_WINDOWS_PROTECTED_NAMES = {
+    "system", "system idle process", "registry", "memory compression", "secure system",
+    "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe",
+    "lsaiso.exe", "svchost.exe", "fontdrvhost.exe", "dwm.exe", "explorer.exe", "msmpeng.exe",
+}
+
+
+@functools.lru_cache(maxsize=1)
+def _ancestor_pids() -> frozenset:
+    """Every ancestor of this process. On Windows the direct parent is the
+    aegis.exe / venv launcher, so the user's shell sits one or two levels up."""
+    out, p = set(), None
+    try:
+        p = psutil.Process().parent()
+        while p is not None and len(out) < 32:
+            out.add(p.pid)
+            p = p.parent()
+    except (psutil.Error, OSError):
+        pass
+    return frozenset(out)
+
+
 def _is_protected_target(pid: int, name: str) -> bool:
     """True if this process must never be signalled: PID 0/1, macmon itself,
     macmon's own parent shell, or a system-critical process by name."""
     if pid <= 1 or pid == os.getpid() or pid == os.getppid():
         return True
+    if IS_WINDOWS and (pid <= 4 or (name or "").lower() in _WINDOWS_PROTECTED_NAMES or pid in _ancestor_pids()):
+        return True
     return (name or "").lower() in _PROTECTED_NAMES
+
+
+# nice -> Windows priority class (the winbase.h values; psutil defines the names
+# on Windows only). REALTIME is left out on purpose: it can starve the desktop.
+def _nice_value(value: int) -> int:
+    if not IS_WINDOWS:
+        return value
+    if value <= -15:
+        return 0x80      # HIGH
+    if value < 0:
+        return 0x8000    # ABOVE_NORMAL
+    if value == 0:
+        return 0x20      # NORMAL
+    return 0x4000 if value < 15 else 0x40   # BELOW_NORMAL / IDLE
 
 
 def _find_process(target: str) -> list[psutil.Process]:
@@ -277,10 +321,10 @@ def renice_process(target: str, value: int):
     matches = _find_process(target)
     for p in matches:
         try:
-            p.nice(value)
+            p.nice(_nice_value(value))
             console.print(f"[green]Set nice={value} for {p.name()} (PID {p.pid})[/]")
             log_action("renice", f"PID {p.pid} nice={value}")
-        except (psutil.NoSuchProcess, psutil.AccessDenied) as e:
+        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError) as e:
             console.print(f"[red]Error: {e}[/]")
 
 
@@ -561,7 +605,7 @@ def _clean_dead_ports(force_yes: bool = False) -> int:
                 if p.status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
                     p.kill()
                     killed += 1
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
+            except (psutil.Error, OSError):
                 pass
         log_action("sweep_ports", f"killed {killed}")
         return killed

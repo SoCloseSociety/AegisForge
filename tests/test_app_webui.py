@@ -488,6 +488,7 @@ class TestReadEndpoints:
     def quiet(self, monkeypatch):
         from macmon_core import disk, docker_mgr, health, platform_compat, processes, security, sentinel
         monkeypatch.setattr(platform_compat, "require_os", lambda os_name: "")   # security_dict runs on any OS here
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
         monkeypatch.setattr(platform_compat, "IS_LINUX", False)                  # ... through the macOS engine mocked below
         monkeypatch.setattr(sentinel, "_load_tail", lambda n=16: [
             {"ts": 1.0, "cpu": 5, "ram": 50, "swap_gb": 1, "load1": 2, "disk_free_gb": 100},
@@ -658,7 +659,8 @@ class TestCrossSiteGate:
 class TestSecurityOsGate:
     def test_security_dict_is_gated_off_macos(self, monkeypatch):
         from macmon_core import platform_compat
-        monkeypatch.setattr(platform_compat, "IS_LINUX", False)   # Linux has its own audit
+        monkeypatch.setattr(platform_compat, "IS_LINUX", False)   # Linux and Windows have their own audit
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
         monkeypatch.setattr(platform_compat, "require_os", lambda os_name: "macmon security requires macOS")
         d = app_webui.security_dict()
         assert d["score"] is None and d["findings"] == [] and "macOS" in d["error"]

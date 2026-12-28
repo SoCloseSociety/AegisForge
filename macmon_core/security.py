@@ -88,7 +88,7 @@ def run_security(
     json_out: bool = False,
     apply: bool = False,
 ):
-    from .platform_compat import IS_LINUX
+    from .platform_compat import IS_LINUX, IS_WINDOWS
     if IS_LINUX:
         from . import linux_security
         if block_ip or unblock_ip or quarantine:
@@ -101,7 +101,19 @@ def run_security(
             only = ("firewall", "ssh", "apparmor", "sudoers")
         linux_security.run(json_out=json_out, apply=apply, only=only)
         return
-    msg = require_os("macOS", "Linux")
+    if IS_WINDOWS:
+        from . import windows_security
+        if block_ip or unblock_ip or quarantine:
+            console.print("[yellow]--block-ip / --unblock-ip / --quarantine are macOS-only (pf). "
+                          "On Windows use Windows Defender Firewall, and `aegis kill` / `aegis suspend` for a process.[/]")
+            return
+        only = (("firewall",) if firewall else ("listening",) if connections else
+                ("remote_tools",) if remote else ("processes", "startup", "defender") if malware else ())
+        if rules:
+            only = ("firewall", "uac", "rdp", "smb1")
+        windows_security.run(json_out=json_out, apply=apply, only=only)
+        return
+    msg = require_os("macOS", "Linux", "Windows")
     if msg:
         console.print(f"[yellow]{msg}[/]")
         return
@@ -511,7 +523,7 @@ def _find_suspicious_processes() -> list[str]:
                     found.append(f"PID {p.info['pid']}: {p.info['name']}")
                     break
             else:
-                if pname in SUSPICIOUS_EXACT_NAMES:
+                if pname.removesuffix(".exe") in SUSPICIOUS_EXACT_NAMES:
                     found.append(f"PID {p.info['pid']}: {p.info['name']}")
 
 

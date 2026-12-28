@@ -18,11 +18,14 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
 from .config import load_config
-from .platform_compat import IS_MAC, cache_dirs, log_dirs, temp_dirs
+from .platform_compat import (
+    IS_MAC, IS_WINDOWS, cache_dirs, is_junction, log_dirs, prune_junctions, temp_dirs, trash_refusal,
+)
 from .utils import (
     confirm_action,
     console,
     dir_size,
+    err_console,
     format_size,
     disk_bytes,
     get_db,
@@ -58,6 +61,10 @@ def _trash_or_rm(path: Path, permanent: bool = False) -> bool:
             # Honor the contract in this function's docstring: True only when
             # the path is actually gone, never an unverified success.
             return not os.path.lexists(path)
+        why = trash_refusal(path)
+        if why:   # Windows would delete it for good and call it a success
+            console.print(f"[yellow]Skipped ({why}): {path}[/]")
+            return False
         if send2trash:
             try:
                 send2trash(str(path))
@@ -467,6 +474,12 @@ def _scan_system_junk() -> list[dict]:
         results.append({"name": name, "size": size, "count": count, "paths": paths,
                         "guard": {"root": str(tmppath), "older_than": three_days_ago, "strict": True}})
 
+    if IS_WINDOWS:
+        from . import windows_system
+        for name, crash_dir in windows_system.crash_dirs():
+            size, count, paths = _scan_dir_all(Path(crash_dir))
+            results.append({"name": name, "size": size, "count": count, "paths": paths})
+
     return results
 
 
@@ -495,6 +508,9 @@ def _regular_files(directory: Path, skip: set = frozenset()):
             dirs[:] = [d for d in dirs if os.path.join(root, d) not in skip
                        and _same_volume(os.path.join(root, d), dev)]
             prune_dataless(root, dirs)
+            prune_junctions(root, dirs)
+            if IS_WINDOWS:   # a running one-file PyInstaller program lives in %TEMP%/_MEI*
+                dirs[:] = [d for d in dirs if not d.startswith("_MEI")]
             for fname in files:
                 full = os.path.join(root, fname)
                 try:
@@ -524,7 +540,10 @@ def _scan_old_files(directory: Path, cutoff: float, strict: bool = False,
     for full, st in _regular_files(directory, skip):
         if _is_protected_temp_name(os.path.basename(full)):
             continue
-        if (_last_change(st) if strict else st.st_mtime) < cutoff:
+        # Windows: an unpacked installer keeps the archive's old mtimes; a file
+        # created today is not "old" (st_ctime is the creation time on 3.11).
+        born = getattr(st, "st_birthtime", st.st_ctime) if IS_WINDOWS else 0
+        if max(_last_change(st) if strict else st.st_mtime, born) < cutoff:
             total_size += disk_bytes(st)
             count += 1
             paths.append(full)
@@ -557,7 +576,30 @@ def _check_full_disk_access() -> bool:
         return False
 
 
+def _windows_browser_caches(names=None) -> list[dict]:
+    """Cache folders of the browsers that are closed (Windows keeps the files of
+    a running one locked, a clean would only half succeed)."""
+    from . import windows_system
+    found = windows_system.browser_cache_dirs(names=names)
+    running = _running_browsers({b for b, _ in found})
+    for b in sorted(running):
+        # stderr: `clean --json` prints the results on stdout
+        err_console.print(f"[yellow]{b.title()} is running -- skipping its cache. Quit it first.[/]")
+    by: dict[str, list[str]] = {}
+    for b, d in found:
+        if b not in running:
+            by.setdefault(b, []).append(d)
+    results = []
+    for b, dirs in by.items():
+        size = sum(dir_size(Path(d)) for d in dirs)
+        if size > 0:
+            results.append({"name": f"{b.title()} Cache", "size": size, "count": len(dirs), "paths": dirs})
+    return results
+
+
 def _scan_all_browsers() -> list[dict]:
+    if IS_WINDOWS:
+        return _windows_browser_caches()
     results = []
     if not _check_full_disk_access():
         console.print("[yellow]Note: Safari data is TCC-protected -- grant your terminal Full Disk Access to include it.[/]")
@@ -617,15 +659,49 @@ def _scan_all_browsers() -> list[dict]:
 def _running_browsers(names) -> set[str]:
     """Return the subset of browser keys whose process is currently running."""
     wanted = {}
+    table = BROWSER_PROCESS_NAMES
+    if IS_WINDOWS:
+        from .windows_system import BROWSER_EXES as table
     for key in names:
-        for proc_name in BROWSER_PROCESS_NAMES.get(key, []):
-            wanted[proc_name.lower()] = key
+        for proc_name in table.get(key, []):
+            wanted.setdefault(proc_name.lower(), set()).add(key)   # Chrome and Chromium share chrome.exe
     running = set()
     for p in psutil.process_iter(["name"]):
         name = (p.info["name"] or "").lower()
         if name in wanted:
-            running.add(wanted[name])
+            running |= wanted[name]
     return running
+
+
+def _clean_browsers_windows(scan_only, browser_name, cookies, permanent, force_yes):
+    from .windows_system import BROWSER_EXES
+    if cookies:
+        console.print("[yellow]On Windows aegis cleans browser caches only, never cookies or logins. "
+                      "Clear them from the browser's own settings.[/]")
+        return
+    names = None
+    if browser_name:
+        if browser_name.lower() not in BROWSER_EXES:
+            console.print(f"[red]Unknown browser: {browser_name}[/]")
+            console.print(f"[dim]Available: {', '.join(BROWSER_EXES)}[/]")
+            return
+        names = [browser_name.lower()]
+    results = _windows_browser_caches(names)
+    if not results:
+        console.print("[yellow]No browser cache to clean.[/]")
+        return
+    table = Table(title="Browser Cleanup", border_style="blue")
+    table.add_column("Item", overflow="fold")
+    table.add_column("Size", justify="right", width=12)
+    for r in sorted(results, key=lambda x: x["size"], reverse=True):
+        table.add_row(r["name"], format_size(r["size"]))
+        for d in r["paths"]:
+            table.add_row(f"[dim]  {d}[/]", "")
+    total = sum(r["size"] for r in results)
+    table.add_row("[bold]TOTAL[/]", f"[bold]{format_size(total)}[/]")
+    console.print(table)
+    if not scan_only and confirm_action(f"Clean {format_size(total)} of browser caches?", force_yes=force_yes):
+        _execute_clean(results, permanent)
 
 
 def _clean_browsers(
@@ -638,6 +714,9 @@ def _clean_browsers(
     force_yes: bool = False,
     json_out: bool = False,
 ):
+    if IS_WINDOWS:
+        _clean_browsers_windows(scan_only, browser_name, cookies, permanent, force_yes)
+        return
     targets = {}
     if browser_name:
         if browser_name.lower() in BROWSER_PATHS:
@@ -777,7 +856,9 @@ def _scan_user_caches(already: set = frozenset()) -> list[dict]:
             continue
         try:
             for d in cache_root.iterdir():
-                if d.is_dir() and not d.is_symlink():
+                if IS_WINDOWS and d.name.lower().startswith("content."):
+                    continue   # Content.Outlook holds attachments the user opened (and may have edited)
+                if d.is_dir() and not d.is_symlink() and not is_junction(d):
                     if str(d) in already:
                         continue
                     try:

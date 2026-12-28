@@ -263,7 +263,7 @@ try {
 
 
 def _clean(s: str) -> str:
-    return "".join(c for c in s if c >= " " or c == "\n")
+    return "".join(c for c in s if c >= " " or c == "\n").strip() or " "
 
 
 def toast_xml(n: Notice) -> str:
@@ -286,10 +286,11 @@ def show(n: Notice, os_name: str | None = None, run=subprocess.run) -> bool:
                      "display notification (item 3 of a) with title (item 1 of a) subtitle (item 2 of a)",
                      "-e", "end run", APP, n.title, n.body], timeout=5, **opts)
         elif plat == "windows":
-            env = dict(os.environ, AEGIS_ID=AUMID, AEGIS_ICON=icon(), AEGIS_ICO=icon("ico"), AEGIS_T=n.title,
-                       AEGIS_B=n.body, AEGIS_XML=toast_xml(n), AEGIS_TAG=n.page)
-            r = run(["powershell", "-NoProfile", "-NonInteractive", "-Command", _WIN_TOAST], timeout=20, env=env,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), **opts)
+            env = dict(os.environ, AEGIS_ID=AUMID, AEGIS_ICON=icon(), AEGIS_ICO=icon("ico"), AEGIS_T=_clean(n.title),
+                       AEGIS_B=_clean(n.body), AEGIS_XML=toast_xml(n), AEGIS_TAG=n.page)
+            from .platform_compat import no_window, powershell_exe
+            r = run([powershell_exe(), "-NoProfile", "-NonInteractive", "-Command", _WIN_TOAST], timeout=20, env=env,
+                    **no_window(), **opts)
         else:
             # desktops read the body as markup: "<" or "&" in a name must stay text
             r = run(["notify-send", "-a", APP, "-u", n.urgency, "-i", icon() or "security-high",

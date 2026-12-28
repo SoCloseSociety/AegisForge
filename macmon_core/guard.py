@@ -200,7 +200,7 @@ class Signaller:
         Raising a nice value is always allowed; lowering it is not. root may;
         on Linux an unprivileged user may only go down to ``20 - RLIMIT_NICE``
         of the TARGET process (0 on a stock desktop, so: never). Everywhere
-        else (macOS / BSD) only root may. Windows: no (the guard is off there)."""
+        else (macOS / BSD) only root may. Windows: no (its priority classes are not nice values)."""
         if os.name == "nt":
             return False
         try:
@@ -239,9 +239,17 @@ class Signaller:
             return False
 
     def suspend(self, pid: int):
+        if not hasattr(signal, "SIGSTOP"):   # Windows
+            import psutil
+            psutil.Process(pid).suspend()
+            return
         os.kill(pid, signal.SIGSTOP)
 
     def resume(self, pid: int):
+        if not hasattr(signal, "SIGCONT"):
+            import psutil
+            psutil.Process(pid).resume()
+            return
         os.kill(pid, signal.SIGCONT)
 
     def terminate(self, pid: int):

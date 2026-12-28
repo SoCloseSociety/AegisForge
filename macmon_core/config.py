@@ -95,7 +95,7 @@ def init_config():
     if CONFIG_PATH.exists():
         console.print(f"[yellow]Config already exists at {CONFIG_PATH}[/yellow]")
         return
-    CONFIG_PATH.write_text(DEFAULT_CONFIG)
+    CONFIG_PATH.write_text(DEFAULT_CONFIG, encoding="utf-8")
     console.print(f"[green]Created default config at {CONFIG_PATH}[/green]")
     log_action("config_init", str(CONFIG_PATH))
 
@@ -104,7 +104,7 @@ def show_config():
     if not CONFIG_PATH.exists():
         console.print("[yellow]No config found. Run `aegis config --init` first.[/yellow]")
         return
-    content = CONFIG_PATH.read_text()
+    content = CONFIG_PATH.read_text(encoding="utf-8")
     syntax = Syntax(content, "toml", theme="monokai", line_numbers=True)
     console.print(Panel(syntax, title="aegis config", border_style="cyan"))
 
@@ -138,7 +138,7 @@ def _render_value(value: str) -> str:
 def set_config(key: str, value: str):
     if not CONFIG_PATH.exists():
         init_config()
-    content = CONFIG_PATH.read_text()
+    content = CONFIG_PATH.read_text(encoding="utf-8")
     lines = content.split("\n")
     found = False
     for i, line in enumerate(lines):
@@ -152,7 +152,7 @@ def set_config(key: str, value: str):
     if not found:
         console.print(f"[yellow]Key '{key}' not found in config.[/yellow]")
         return
-    CONFIG_PATH.write_text("\n".join(lines))
+    CONFIG_PATH.write_text("\n".join(lines), encoding="utf-8")
     console.print(f"[green]Set {key} = {value}[/green]")
     log_action("config_set", f"{key}={value}")
 
@@ -160,7 +160,13 @@ def set_config(key: str, value: str):
 def edit_config():
     import os
     import shlex
-    editor = os.environ.get("EDITOR", "nano")
+    from .platform_compat import IS_WINDOWS
+    editor = os.environ.get("EDITOR") or ("notepad" if IS_WINDOWS else "nano")
     if not CONFIG_PATH.exists():
         init_config()
-    subprocess.run(shlex.split(editor) + [str(CONFIG_PATH)])
+    # posix rules eat the backslashes of C:\\...\\code.cmd
+    argv = [a.strip('"') for a in shlex.split(editor, posix=False)] if IS_WINDOWS else shlex.split(editor)
+    try:
+        subprocess.run(argv + [str(CONFIG_PATH)])
+    except OSError as e:
+        console.print(f"[red]Could not start the editor {editor!r}: {e}[/]")

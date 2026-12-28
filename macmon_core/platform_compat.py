@@ -8,7 +8,6 @@ Everything here is dependency-light (stdlib + psutil) and import-safe on every
 platform -- importing this module must never raise, regardless of OS.
 """
 import os
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -37,10 +36,89 @@ def root_disk_path() -> str:
     its APFS container with the Data volume, so `free` agrees, but `used` and
     `percent` only count the system snapshot: a Mac with its Data volume at 91%
     reported "10.5% used". Every user file lives on /System/Volumes/Data.
+
+    On Windows "/" means the root of the CURRENT drive: run from D:, the console
+    measured D: while C: filled up. The system drive is the one that matters.
     """
+    if IS_WINDOWS:
+        return os.environ.get("SystemDrive", "C:").rstrip("\\/") + "\\"
     if IS_MAC and os.path.isdir("/System/Volumes/Data"):
         return "/System/Volumes/Data"
     return "/"
+
+
+# ── Windows plumbing (every helper is a no-op elsewhere) ─────────────────
+
+def no_window() -> dict:
+    """subprocess kwargs that keep a console child from opening a window.
+
+    The sampler runs under pythonw.exe and the app is windowed: neither owns a
+    console, so Windows gives each console child (ping, schtasks, powershell)
+    a brand new visible one."""
+    return {"creationflags": 0x08000000} if os.name == "nt" else {}   # CREATE_NO_WINDOW
+
+
+def system_exe(*parts: str) -> str:
+    """Absolute path under %SystemRoot%\\System32. A bare name is looked up in
+    the current directory before PATH by CreateProcess, so a file planted in the
+    folder the user happens to be in would run instead."""
+    root = os.environ.get("SystemRoot") or os.environ.get("windir") or "C:\\Windows"
+    return "\\".join([root.rstrip("\\/"), "System32", *parts])
+
+
+def powershell_exe() -> str:
+    return system_exe("WindowsPowerShell", "v1.0", "powershell.exe")
+
+
+_REPARSE_JUNCTION = 0xA0000003   # IO_REPARSE_TAG_MOUNT_POINT
+
+
+def is_junction(path) -> bool:
+    """A Windows directory junction. ``is_symlink()`` is False for one, so
+    ``os.walk`` descends into it: a junction inside a cache or temp folder would
+    lead the cleaner into the user's real files."""
+    if not IS_WINDOWS:
+        return False
+    try:
+        return getattr(os.lstat(path), "st_reparse_tag", 0) == _REPARSE_JUNCTION
+    except OSError:
+        return False
+
+
+def prune_junctions(root: str, dirs: list[str]) -> None:
+    """Drop the junctions from an ``os.walk`` dirs list, in place."""
+    if IS_WINDOWS:
+        dirs[:] = [d for d in dirs if not is_junction(os.path.join(root, d))]
+
+
+def is_cloud_placeholder(st) -> bool:
+    """An online-only file (OneDrive...): reading it downloads it."""
+    # OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
+    return bool(getattr(st, "st_file_attributes", 0) & (0x1000 | 0x40000 | 0x400000))
+
+
+def trash_refusal(path, drive_type=None) -> str | None:
+    """Why this path cannot go to the Recycle Bin, or None.
+
+    Windows keeps a Recycle Bin on fixed drives only. On a network share or a
+    USB stick the shell call behind send2trash deletes PERMANENTLY and reports
+    success, which would break the Trash-first promise."""
+    if not IS_WINDOWS:
+        return None
+    p = os.path.abspath(str(path)).replace("/", "\\")
+    if p.startswith("\\\\?\\") and p[5:6] == ":":
+        p = p[4:]
+    if p.startswith("\\\\"):
+        return "network path, no Recycle Bin"
+    if drive_type is None:
+        def drive_type(root):
+            import ctypes
+            return ctypes.windll.kernel32.GetDriveTypeW(root)
+    try:
+        kind = drive_type(p[:2] + "\\")
+    except Exception:
+        return None
+    return None if kind in (0, 3) else "not a fixed drive, no Recycle Bin"   # 0 = unknown, 3 = DRIVE_FIXED
 
 
 # ── Load average (os.getloadavg is Unix-only) ────────────────────────────
@@ -146,20 +224,6 @@ def app_support_dir() -> Path:
 
 
 # ── Notifications ────────────────────────────────────────────────────────
-
-def _escape_applescript(s: str) -> str:
-    return s.replace("\\", "\\\\").replace('"', '\\"')
-
-
-def _escape_ps(s: str) -> str:
-    """Escape a value for a single-quoted PowerShell literal.
-
-    PowerShell escapes a single quote by doubling it. Required because alert
-    text embeds data read off the machine (process names, ollama model names)
-    and macmon's own alerts contain quotes, e.g. "lancez 'macmon sentinel'".
-    """
-    return s.replace("'", "''")
-
 
 def notify(title: str, message: str):
     """Best-effort desktop notification on any platform (wording and display: notices.py)."""

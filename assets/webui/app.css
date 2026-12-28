@@ -590,6 +590,12 @@ body.is-stale .vital .v { opacity: .7; }
   .use-row .bar { grid-column: 1 / -1; order: 3; }
   .use-row .pc { display: none; }
   .table { min-width: 560px; }
+  /* a process is a small card here: name, CPU, memory, then its buttons on their own line */
+  #view-processes .table, #view-processes .table tbody { display: block; min-width: 0; }
+  #view-processes .table thead, #view-processes .table td:is(:nth-child(2), :nth-child(5), :nth-child(6)) { display: none; }
+  #view-processes .table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; border-bottom: 1px solid var(--border); padding: 6px 4px; }
+  #view-processes .table td { border: 0; padding: 4px 8px; }
+  #view-processes .table :is(td.actions, td.cell-empty) { grid-column: 1 / -1; text-align: left; }
   .toolbar .btn { flex: 1 1 auto; }
   .toolbar .grow { display: none; }
   .big { font-size: var(--fs-3xl); }
