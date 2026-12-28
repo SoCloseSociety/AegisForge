@@ -29,6 +29,7 @@ DEFAULTS = {
     "vol_hysteresis_pct": 5.0,      # an alert clears only this many points lower
     "psi_mem_full": 5.0,            # memory stall (% of the last minute ALL tasks waited): warning
     "psi_mem_full_critical": 20.0,  # ... critical
+    "psi_cpu_some": 60.0,           # processor wait (% of the last minute): under it a high load is not an alert
     "psi_mem_some": 20.0,           # at least one task waited: also counts as pressure
 }
 

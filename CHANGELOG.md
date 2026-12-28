@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added -- settings that follow the machine, graphics cards, open ports
+- **Alert lines fit the machine** (`macmon_core/autotune.py`): memory, swap, disk, AI sessions and "swarm" lines come from the cores, memory, swap and system disk really present. A value in `sentinel.conf` or the machine policy still wins; `"autotune": false` turns it off. The app colours its figures with the same lines.
+- **Graphics cards** (`macmon_core/gpu.py`, NVIDIA on Linux / Windows, AMD on Linux): load, memory and temperature in the console, `aegis health` and the app. Alerts near the card's own slowdown temperature, and when a card stops answering. A sleeping laptop card is not woken up.
+- `aegis ports` lists every port another machine can reach, with the program and its user (`--all`, `--json`). It only looked at ten fixed numbers and showed an empty table on a machine with many services. `aegis network` names the owner of other users' sockets where public facts allow it.
+
+- `aegis privacy` on Linux and Windows: recent files, thumbnails, shell and REPL histories. `known_hosts` is left alone there.
+
+### Changed
+- The guard is automatic on Linux (`act`): same short allow-list, same reversible steps, no kill.
+- `aegis docker --prune` keeps volumes: they hold data. `--prune --volumes` removes the unused ones.
+
+### Fixed -- wrong alarms and missed facts, measured on a busy workstation
+- Ollama: recent versions run models in `llama-server`, which was not recognised, so a model at work was called idle and could be unloaded. A model kept loaded on purpose is left alone, one on a graphics card no longer counts as system memory, and "idle" needs ten quiet minutes.
+- `aegis disk` and `aegis bigfiles` read folders in parallel and answer within a minute, saying so when something was too big to finish; they ran for minutes on a home with millions of files.
+- A high load is an alert on Linux only when programs really wait for a processor (PSI), not when background work queues.
+- `aegis health`: a few finished processes, or a machine never cleaned, no longer cost points. A remote-access tool with two processes counts once.
+
 ### Changed -- the app, the icon, the notifications
 - **Home screen: a drawing of the machine.** Click the processor, the memory, the disk, the overflow or the shield to see what it is doing and act on it. Security and Watch show only what needs a look; ports, paths, pids and commands are folded. Readable from 300 px wide to 200 % scale, dark and light.
 - **French and English**, following the system, with a switch in the sidebar.

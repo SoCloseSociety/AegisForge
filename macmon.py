@@ -154,11 +154,13 @@ def sweep(
 def ports(
     free: Optional[int] = typer.Option(None, "--free", help="Free a specific port"),
     free_all_dev: bool = typer.Option(False, "--free-all-dev", help="Free all common dev ports"),
+    show_all: bool = typer.Option(False, "--all", "-a", help="Also the ports only this machine can reach"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
+    json_out: bool = typer.Option(False, "--json", help="JSON output"),
 ):
-    """Show port usage and manage dev ports."""
+    """Show which ports are open, to whom, and manage dev ports."""
     from macmon_core.processes import manage_ports
-    manage_ports(free_port=free, free_all=free_all_dev, force_yes=yes)
+    manage_ports(free_port=free, free_all=free_all_dev, force_yes=yes, show_all=show_all, json_out=json_out)
 
 
 # ── System Cleaner ──────────────────────────────────────────────────────

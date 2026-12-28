@@ -733,7 +733,25 @@ def _clean_stale_locks(force_yes: bool = False) -> int:
 
 # ── Port Manager ─────────────────────────────────────────────────────────
 
-def manage_ports(free_port: int = None, free_all: bool = False, force_yes: bool = False):
+def _show_listeners(rows: list[dict], watch: list[int], show_all: bool):
+    """Every port another machine can reach, plus the watched dev ports."""
+    shown = rows if show_all else [r for r in rows if r["exposed"] or r["port"] in watch]
+    table = Table(title="Port Usage", border_style="cyan")
+    for col, kw in (("Port", {"width": 7}), ("Reachable from", {"width": 16}), ("Process", {"overflow": "fold"}),
+                    ("PID", {"width": 8}), ("User", {"width": 12}), ("RAM", {"width": 10, "justify": "right"})):
+        table.add_column(col, **kw)
+    for r in shown:
+        everywhere = any(a in ("0.0.0.0", "::", "*") for a in r["addrs"])
+        where = "[yellow]every network[/]" if everywhere else ", ".join(r["addrs"])[:40] if r["exposed"] else "[dim]this machine[/]"
+        table.add_row(str(r["port"]), where, (r["process"] or "?") + (" [dim](deduced)[/]" if r["guessed"] else ""),
+                      str(r["pid"] or "-"), (r["user"] or "?").split("\\")[-1][:12], format_size(r["ram"]) if r["ram"] else "-")
+    console.print(table)
+    if len(shown) < len(rows):
+        console.print(f"[dim]{len(rows) - len(shown)} more port(s) open to this machine only: `aegis ports --all`[/]")
+
+
+def manage_ports(free_port: int = None, free_all: bool = False, force_yes: bool = False, show_all: bool = False,
+                 json_out: bool = False):
     cfg = load_config()
     watch_ports = cfg.get("dev_ports", {}).get("watch", [3000, 3001, 4000, 5000, 5173, 8000, 8080, 8888, 9000, 9229])
 
@@ -746,7 +764,16 @@ def manage_ports(free_port: int = None, free_all: bool = False, force_yes: bool 
             _free_port(port, force_yes)
         return
 
-    # Show port table
+    from .network import listeners
+    rows = listeners()
+    if json_out:
+        import json
+        print(json.dumps(rows, default=str))
+        return
+    if rows is not None:
+        _show_listeners(rows, watch_ports, show_all)
+        return
+    # macOS without root: psutil may not list sockets, lsof answers port by port
     table = Table(title="Port Usage", border_style="cyan")
     table.add_column("Port", width=7)
     table.add_column("PID", width=7)

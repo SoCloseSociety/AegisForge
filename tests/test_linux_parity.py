@@ -557,7 +557,7 @@ def test_guard_cooldown_resets_the_dry_run():
 
 def test_guard_default_mode_keeps_macos_unchanged():
     from macmon_core.platform_compat import IS_LINUX
-    assert guard.DEFAULTS["guard_mode"] == ("dry-run" if IS_LINUX else "off")
+    assert guard.DEFAULTS["guard_mode"] == ("act" if IS_LINUX else "off")
     assert guard.DEFAULTS["guard_allow_kill"] is False
 
 

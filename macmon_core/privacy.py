@@ -1,5 +1,6 @@
 """Privacy cleaner for macmon -- remove activity traces."""
 
+import os
 import shutil
 import sqlite3
 from pathlib import Path
@@ -18,14 +19,10 @@ from .utils import (
     run_cmd,
     safe_stat,
 )
-from .platform_compat import require_os
+from .platform_compat import IS_MAC, IS_WINDOWS
 
 
 def run_privacy(scan: bool = False, clean: bool = False, full: bool = False, force_yes: bool = False):
-    msg = require_os("macOS")
-    if msg:
-        console.print(f"[yellow]{msg}[/]")
-        return
     console.print(Panel("[bold]aegis privacy[/] -- Privacy Traces Wiper", border_style="red"))
 
     traces = _scan_all_traces()
@@ -59,8 +56,35 @@ def run_privacy(scan: bool = False, clean: bool = False, full: bool = False, for
         _interactive_clean(traces)
 
 
+def _desktop_traces() -> list[dict]:
+    """Linux and Windows: what the desktop remembers of the files that were
+    opened. known_hosts is not in the list: it protects the ssh connections, and
+    emptying it stops every script that uses one."""
+    home = Path.home()
+    if IS_WINDOWS:
+        roam = Path(os.environ.get("APPDATA") or home / "AppData/Roaming")
+        items = [("Recent Files", roam / "Microsoft/Windows/Recent", "Shortcuts to opened files", "clear_files_in"),
+                 ("PowerShell History", roam / "Microsoft/Windows/PowerShell/PSReadLine/ConsoleHost_history.txt",
+                  "Typed commands", "clear_file")]
+    else:
+        data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or home / ".cache")
+        items = [("Recent Files", data / "recently-used.xbel", "Files opened lately", "remove_file"),
+                 ("Thumbnails", cache / "thumbnails", "Previews of seen pictures", "clear_dir")]
+    out = []
+    for name, path, detail, action in items:
+        if path.is_symlink() or not path.exists():
+            continue
+        st = safe_stat(path)
+        size = dir_size(path) if path.is_dir() else st.st_size if st else 0
+        out.append({"name": name, "detail": detail, "size": size, "found": size > 0, "action": action, "path": str(path)})
+    return out
+
+
 def _scan_all_traces() -> list[dict]:
     traces = []
+    if not IS_MAC:
+        return _desktop_traces() + _check_shell_history() + _check_repl_history()
 
     # Recent items
     traces.append(_check_recent_items())
@@ -335,6 +359,20 @@ def _execute_wipe(action: str, trace: dict, keep_lines: int = 0) -> bool:
             except (OSError, UnicodeDecodeError):
                 return False
         return True
+    elif action == "remove_file":
+        try:
+            Path(trace["path"]).unlink(missing_ok=True)
+            return True
+        except OSError:
+            return False
+    elif action == "clear_files_in":       # Windows keeps the folder itself (and its two sub-folders)
+        ok = True
+        for f in Path(trace["path"]).glob("*.lnk"):
+            try:
+                f.unlink()
+            except OSError:
+                ok = False
+        return ok
     elif action == "clear_dir":
         path = Path(trace.get("path", ""))
         if path.exists():

@@ -87,6 +87,12 @@ class FakeProc:
     def memory_info(self):
         return self.info["memory_info"]
 
+    def username(self):
+        return self.info["username"]
+
+    def cmdline(self):
+        return self.info["cmdline"]
+
     def children(self, recursive=False):
         return []
 
@@ -491,7 +497,7 @@ class TestPortsPsutilFirst:
         buf = _capture(monkeypatch, processes)
         processes.manage_ports()
         out = buf.getvalue()
-        assert "4242" in out and "node" in out and "9999" not in out
+        assert "4242" in out and "node" in out and "9999" in out      # not a dev port, but open to the network
         assert processes._port_holders([3000, 5173]) == {3000: [4242]}   # deduplicated
 
     def test_access_denied_falls_back_to_lsof(self, monkeypatch):

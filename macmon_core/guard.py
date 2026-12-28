@@ -27,7 +27,7 @@ table the sampler already took. Safe by default, by construction:
     lost to a killed sampler or a stale writer still ends in a resume.
   * DRY-RUN FIRST: in ``act`` mode a step only runs after the SAME step on the
     SAME process (pid + start time) was logged as "would" on an earlier
-    sample. ``dry-run`` mode (the default) never acts at all.
+    sample. ``dry-run`` mode never acts at all.
   * RATE-LIMITED: at most ``guard_max_actions_per_hour`` actions per hour.
   * LOGGED + NOTIFIED: every would/act/resume line goes to the guard log and
     to the notifier the sentinel passes in.
@@ -76,9 +76,10 @@ GUARD_PROTECT_UNITS = ["sentinel*", "ollama*", "wg-quick*", "wireguard*", "light
                        "init.scope"]
 
 DEFAULTS = {
-    # Linux runs the guard in dry-run by default; macOS/Windows keep their
-    # existing behaviour (guard off) unless the owner opts in.
-    "guard_mode": "dry-run" if IS_LINUX else "off",
+    # Automatic on Linux, within the rules above: a short allow-list of indexers,
+    # only steps that undo themselves, never a kill. macOS / Windows: off (the
+    # allow-list names Linux services) unless the owner opts in.
+    "guard_mode": "act" if IS_LINUX else "off",
     "guard_allow": GUARD_ALLOW,
     "guard_protect": GUARD_PROTECT,
     "guard_protect_extra": [],
@@ -374,7 +375,10 @@ def step(table: list[dict], cfg: dict, g: dict, now: float, ram_critical: bool =
     rss_lim = _num(cfg, "guard_rss_gb") * 1e9
     for key, p in live.items():
         hot = float(p.get("cpu") or 0) >= cpu_pct or (ram_critical and int(p.get("rss") or 0) >= rss_lim)
-        streak[key] = streak.get(key, 0) + 1 if hot else 0
+        if hot:
+            streak[key] = streak.get(key, 0) + 1
+        else:
+            streak.pop(key, None)      # a calm process has nothing to remember (the state is rewritten every minute)
         if not hot and key in targets:
             targets[key]["would"] = None   # cooled down: a new episode logs its dry-run again
     g["streak"] = streak

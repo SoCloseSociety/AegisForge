@@ -37,7 +37,7 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from . import aegis, notices
+from . import aegis, autotune, gpu, notices
 from .aegis import AEGIS_THEME, BRAND, C, ENGINE, LEVEL_STYLE, TAGLINE
 from .utils import MACMON_DIR, console
 from . import guard as _guard
@@ -104,6 +104,7 @@ MINT, EMBER, SKY, TEXT = C["mint"], C["ember"], C["sky"], C["text"]
 ALERT_TITLE = BRAND
 
 DEFAULTS = {
+    "autotune": True,         # fit the alert lines to this machine (autotune.py); a value you write still wins
     "swap_used_gb": 6.0,
     "ram_pct": 92.0,
     "proc_cpu": 95.0,
@@ -162,16 +163,25 @@ DEFAULTS.update(_guard.DEFAULTS)   # the guard policy (see guard.py): safe by de
 # ── Config ───────────────────────────────────────────────────────────────
 
 def _conf() -> dict:
-    cfg = dict(DEFAULTS)
+    """Built-in defaults, then the lines that fit this machine (autotune), then
+    the machine policy, then the user's file: what somebody wrote always wins."""
+    written: dict = {}
     for src in (SYSTEM_CONF, CONF):
         try:
             # utf-8-sig: Notepad and PowerShell save a BOM, which json rejects -- the
             # whole file was then ignored without a word
             data = json.loads(src.read_text(encoding="utf-8-sig"))
             if isinstance(data, dict):
-                cfg.update(data)
+                written.update(data)
         except Exception:
             pass
+    cfg = dict(DEFAULTS)
+    if aegis._bool({**DEFAULTS, **written}, "autotune"):
+        try:
+            cfg.update(autotune.profile())
+        except Exception:
+            pass
+    cfg.update(written)
     return cfg
 
 
@@ -599,13 +609,15 @@ _SIZE_FACTOR_GB = {"B": 1e-9, "KB": 1e-6, "MB": 1e-3, "GB": 1.0, "TB": 1e3}
 def _ollama_runner_pids(procs=None) -> list[int]:
     """PIDs of ollama's runner subprocesses -- from the shared table when the
     sampler hands one over, else one light (pid, cmdline) pass."""
+    def is_runner(cmd: str) -> bool:      # recent versions start "…/ollama/llama-server --model …"
+        return "ollama" in cmd and ("runner" in cmd or "llama-server" in cmd)
     if procs is not None:
-        return [p["pid"] for p in procs if "ollama" in p["cmd"] and "runner" in p["cmd"]]
+        return [p["pid"] for p in procs if is_runner(p["cmd"])]
     pids = []
     for p in psutil.process_iter(["pid", "cmdline"]):
         try:
             cmd = " ".join(p.info["cmdline"] or [])
-            if "ollama" in cmd and "runner" in cmd:
+            if is_runner(cmd):
                 pids.append(p.info["pid"])
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
@@ -613,11 +625,15 @@ def _ollama_runner_pids(procs=None) -> list[int]:
 
 
 def _ollama_status(procs=None) -> dict:
-    """Loaded ollama models: {'gb': float, 'models': [names], 'busy': bool}.
+    """Loaded ollama models: {'gb': all of them, 'ram_gb': memory an unload gives
+    back, 'models': [names that may be unloaded], 'busy': bool}.
 
     `busy` means a runner is actively inferring, so models must NOT be unloaded.
+    A model kept loaded on purpose (UNTIL "Forever") is the owner's choice: never
+    in `models`. What sits on a graphics card takes no system memory, except on
+    a Mac, where both are the same.
     """
-    out = {"gb": 0.0, "models": [], "busy": False}
+    out = {"gb": 0.0, "ram_gb": 0.0, "models": [], "busy": False}
     try:
         r = _run(["ollama", "ps"], timeout=8)
         if r.returncode != 0:
@@ -625,11 +641,16 @@ def _ollama_status(procs=None) -> dict:
         for line in r.stdout.splitlines()[1:]:
             m = re.match(r"^(\S+)\s+\S+\s+" + _SIZE_RE, line)
             if m:
+                size = float(m.group(2)) * _SIZE_FACTOR_GB[m.group(3).upper()]
+                out["gb"] += size
+                if re.search(r"\bForever\s*$", line):
+                    continue
                 out["models"].append(m.group(1))
-                out["gb"] += float(m.group(2)) * _SIZE_FACTOR_GB[m.group(3).upper()]
+                on_gpu = re.search(r"(\d+)% GPU", line) or re.search(r"\d+%/(\d+)% CPU/GPU", line)
+                out["ram_gb"] += size * (1 - (int(on_gpu.group(1)) / 100 if on_gpu and not IS_MAC else 0))
     except (FileNotFoundError, subprocess.TimeoutExpired, ValueError):
         return out
-    out["gb"] = round(out["gb"], 1)
+    out["gb"], out["ram_gb"] = round(out["gb"], 1), round(out["ram_gb"], 1)
     if not out["models"]:
         # Nothing loaded => no runner can be inferring. Every consumer of `busy`
         # gates on `models` / `gb` first, so skipping the runner probe (a
@@ -709,14 +730,16 @@ def _remediate(vm, sw, cfg, astate, now, sessions, streaks, oll):
     # LEVEL 1a -- unload idle ollama models. Non-destructive: they reload on the
     # next request. Often the single biggest hidden hog (multi-GB on the GPU).
     if aegis._bool(cfg, "auto_unload_ollama") and now - astate.get("_ollama", 0) > 900:
-        if oll["models"] and not oll["busy"] and oll["gb"] >= cfg["ollama_gb"]:
+        held = oll.get("ram_gb", oll["gb"])
+        # quiet for three samples: a pause between two questions is not "idle"
+        if oll["models"] and not oll["busy"] and held >= cfg["ollama_gb"] and astate.get("_oll_idle", 3) >= 3:
             # Stamp the cooldown on every ATTEMPT: a persistently failing
             # `ollama stop` must not be retried on every 60s sample.
             astate["_ollama"] = now
             freed = _unload_ollama(oll["models"])
             if freed:
                 done.append(("auto_ollama",
-                             f"Unloaded {oll['gb']:.1f} GB of ollama models ({', '.join(freed)}) -- they reload automatically on demand"))
+                             f"Unloaded {held:.1f} GB of ollama models ({', '.join(freed)}) -- they reload automatically on demand"))
     if IS_MAC and aegis._bool(cfg, "auto_purge") and now - astate.get("_purge", 0) > 1800:
         # Stamp the cooldown on every ATTEMPT (like the ollama branch): a
         # persistently failing purge must not be retried on every 60s sample.
@@ -771,6 +794,24 @@ def _linux_vitals(cfg: dict, astate: dict) -> dict:
         return {}
 
 
+def _gpu_sample(astate: dict, seq: int) -> tuple[list, list]:
+    """(sample field, findings) for the graphics cards. Windows has no cheap way to
+    tell that a laptop card sleeps, so it is asked every fifth sample only."""
+    if IS_MAC or (IS_WINDOWS and seq % 5):
+        return [], []
+    st = astate.setdefault("_gpu", {})
+    found = gpu.cards()
+    if found == [] and not (IS_LINUX and gpu.nvidia_asleep()):
+        found = [] if st.get("n") else None        # never had one: nothing to watch
+        if found is None:
+            return [], []
+    elif found == []:
+        return [], []                              # asleep, not lost
+    alerts = gpu.watch(found, st)
+    return gpu.record(found or []), [aegis.Finding(k, t, m, cd, "high" if t == "graphics card hot" else "critical")
+                                     for k, t, m, cd in alerts]
+
+
 def _swap_alert(sw, cfg: dict, lin: dict) -> bool:
     limit = cfg["swap_used_gb"]
     if not lin:
@@ -821,12 +862,20 @@ def run_sample():
         "ollama_gb": oll["gb"], "vm_gb": vmst["gb"],
     }
     rec.update(forge["record"])
+    try:
+        cards, card_alerts = _gpu_sample(astate, seq)
+    except Exception:
+        cards, card_alerts = [], []
+    if cards:
+        rec["gpu"] = cards
     if lin:
         rec.update(lin["rec"], swap_total_gb=round(getattr(sw, "total", 0) / 1e9, 1))
     _rotate()
     with open(METRICS, "a") as f:
         f.write(json.dumps(rec) + "\n")
 
+    astate["_oll_idle"] = astate.get("_oll_idle", 0) + 1 if oll["models"] and not oll["busy"] else 0
+    held = oll.get("ram_gb", oll["gb"])
     fired = []
     fleet_total = fleet["claude"][0] + fleet["codex"][0]
     vm_owner = f" ({vmst['owner']})" if vmst.get("owner") else ""
@@ -846,8 +895,8 @@ def run_sample():
          f"{fleet_total} AI sessions open (claude+codex).", 7200),
         # Hidden hogs: an idle ollama model or a virtual machine can silently
         # hold multiple GB. Notify only -- unloading is handled by remediation.
-        ("ollama", oll["gb"] >= cfg["ollama_gb"] and not oll["busy"], f"{ALERT_TITLE}: ollama in memory",
-         f"{oll['gb']:.1f} GB of ollama models loaded and idle ({', '.join(oll['models'][:2])}). "
+        ("ollama", held >= cfg["ollama_gb"] and astate["_oll_idle"] >= _sentinel_idle(cfg), f"{ALERT_TITLE}: ollama in memory",
+         f"{held:.1f} GB of ollama models loaded and idle ({', '.join(oll['models'][:2])}). "
          f"Unload with: aegis sentinel --unload-ollama", 3600),
         ("vm", vmst["gb"] >= cfg["vm_gb"], f"{ALERT_TITLE}: virtual machine",
          f"A virtual machine{vm_owner} is holding {vmst['gb']:.1f} GB. Stop it if you are not using it.", 7200),
@@ -866,7 +915,7 @@ def run_sample():
     # ── AegisForge anticipation: trend/slope over the recent history. Notify-only.
     try:
         window = aegis._int(cfg, "trend_window", 10, lo=3) + 2
-        fired.extend(_fire_findings(aegis.analyze(_load_tail(window), cfg, now), astate, now))
+        fired.extend(_fire_findings(aegis.analyze(_load_tail(window), cfg, now) + card_alerts, astate, now))
     except Exception as e:
         fired.append(("error", f"anticipation skipped this sample: {e!r}"))
 
@@ -982,7 +1031,7 @@ def _write_status(rec: dict, gsum, sec: dict, fired: list, now: int):
             last = None
     snap = {"v": 1, "ts": now, "platform": OS_NAME,
             "vitals": {k: rec.get(k) for k in ("cpu", "ram", "swap_gb", "load1", "disk_free_gb", "disk_vol", "disk_pct",
-                                                "vols", "vol_low", "psi", "zram") if k in rec or k in _BASE_VITALS},
+                                                "vols", "vol_low", "psi", "zram", "gpu") if k in rec or k in _BASE_VITALS},
             "guard": gsum, "security": {k: sec.get(k) for k in ("at", "score", "coverage", "fails", "warns")}
             if sec else None, "last_alert": last}
     try:
@@ -1094,25 +1143,29 @@ def _stat(label, value, pct, warn=70, crit=88):
 
 
 _FLAG = {"swap_trend": "SWAP↑", "ram_trend": "RAM↑", "load": "LOAD", "leaks": "LEAKS", "swarm": "SWARM",
-         "stall": "MEM STALL", "disk": "DISK", "inodes": "INODES"}
+         "stall": "MEM STALL", "disk": "DISK", "inodes": "INODES", "gpu_hot": "GPU HOT", "gpu_lost": "GPU LOST"}
 
 
 def _verdict(latest, findings=()):
     if not latest:
         return Text("NO DATA -- sentinel not yet reporting", style=RED)
     flags = []
+    cfg = _conf()
     psi = latest.get("psi")
     # with PSI in the row, a big idle swap is not an alert (the stall finding is)
-    if latest["swap_gb"] > 6 and (not isinstance(psi, dict) or (psi.get("mem_full") or 0) >= 5
+    if latest["swap_gb"] > cfg["swap_used_gb"] and (not isinstance(psi, dict) or (psi.get("mem_full") or 0) >= 5
                                   or (psi.get("mem_some") or 0) >= 20):
         flags.append(("SWAP", RED))
     if latest["ram"] > 90: flags.append(("RAM", RED))
     elif latest["ram"] > 80: flags.append(("RAM", AMBER))
     if latest["top"][1] > 90: flags.append((f"PROC:{latest['top'][0]}", RED))
     if latest.get("rtt") and latest["rtt"] > 300: flags.append(("NET", RED))
-    if latest["disk_free_gb"] < 15 and "vols" not in latest: flags.append(("DISK", RED))
+    if latest["disk_free_gb"] < cfg["disk_free_gb"] and "vols" not in latest: flags.append(("DISK", RED))
     fleet = latest["claude"][0] + latest["codex"][0]
-    if fleet > 12: flags.append((f"AI:{fleet}", AMBER))
+    for c in latest.get("gpu") or []:
+        if c[5]:
+            flags.append(("GPU HOT", RED if c[5] == 2 else AMBER))
+    if fleet > cfg["ai_fleet"]: flags.append((f"AI:{fleet}", AMBER))
     seen = set()
     for f in findings:  # anticipatory flags (trajectory, not just level)
         base = f.key.split(":")[0]
@@ -1228,6 +1281,9 @@ def _snapshot_panel():
     # Hidden hogs
     og = latest.get("ollama_gb", 0) or 0
     vg = latest.get("vm_gb", 0) or 0
+    for c in latest.get("gpu") or []:
+        right.add_row(Text(f"GPU {c[0]}"[:14], style=label),
+                      Text(f"{c[1] or 0:.0f}% {c[2] or 0:.0f}C {c[3] or 0:.0f}/{c[4] or 0:.0f}G", style=(GREEN, AMBER, RED)[c[5]]))
     if og:
         right.add_row(Text("OLLAMA", style=label), Text(f"{og:.1f}G loaded", style=AMBER if og >= 2 else DIM))
     if vg:
@@ -1420,6 +1476,9 @@ def show_status():
     t.add_row("Auto-trim idle AI sessions", Text("ON" if trim else "OFF", style=AMBER if trim else DIM))
     t.add_row("Auto-reap leaked orphans", Text("ON (proven leaks only)" if reap_on else "OFF (notify-only)",
                                                style=EMBER if reap_on else DIM))
+    if aegis._bool(cfg, "autotune"):
+        hw = autotune.hardware()
+        t.add_row("Alert lines", Text(f"fitted to this machine: {hw['cores']} cores, {hw['ram_gb']:.0f} GB of memory", style=MINT))
     gm = _guard.mode_of(cfg)
     t.add_row("Guard (runaway processes)", Text({"off": "OFF", "dry-run": "DRY-RUN (logs what it would do)",
                                                  "act": "ACT (allow-listed, reversible, rate-limited)"}[gm],

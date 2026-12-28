@@ -235,15 +235,17 @@ const VITALS = { cpu: ["CPU", "%", 100, 1], ram: ["RAM", "%", 100, 1], swap_gb: 
 function calmSwap() { const p = mc.vitals.psi; return !!p && (p.mem_full || 0) < 5 && (p.mem_some || 0) < 20; }
 // ... and which volumes are low (vol_low: 1 low, 2 critical), whatever their size
 function volLevel() { const l = mc.vitals.vol_low; return Array.isArray(l) ? l.reduce((a, x) => Math.max(a, x[2] || 0), 0) : null; }
+// the engine sends the lines that fit this machine: 8 GB aside is a lot on a laptop, little on a workstation
+function limit(k, d) { return Number(mc.limits[k]) || d; }
 function tone(id, v) {
   v = Number(v) || 0;
   if (id === "swap_gb" && calmSwap()) return "";
-  if (id === "swap_gb") return v > 16 ? "bad" : v > 8 ? "ember" : v > 4 ? "amber" : "";
-  if (id === "ram") return v > 92 ? "bad" : v > 85 ? "ember" : v > 72 ? "amber" : "";
+  if (id === "swap_gb") { const l = limit("swap_used_gb", 8); return v > 2 * l ? "bad" : v > l ? "ember" : v > l / 2 ? "amber" : ""; }
+  if (id === "ram") { const l = limit("ram_pct", 92); return v > l ? "bad" : v > l - 7 ? "ember" : v > l - 20 ? "amber" : ""; }
   if (id === "cpu") return v > 90 ? "ember" : v > 70 ? "amber" : "";
   if (id === "load1") return v > 2 * CORES ? "ember" : v > CORES ? "amber" : "";
   if (id === "disk_free_gb" && volLevel() != null) return ["", "amber", "bad"][volLevel()] || "";
-  if (id === "disk_free_gb") return v < 5 ? "bad" : v < 15 ? "amber" : "";
+  if (id === "disk_free_gb") { const l = limit("disk_free_gb", 15); return v < l / 3 ? "bad" : v < l ? "amber" : ""; }
   return "";
 }
 function pct(v, max) { return Math.max(0, Math.min(100, (Number(v) || 0) / max * 100)); }
@@ -296,6 +298,8 @@ const ALERT_SAY = [
   [/^stall/, "alert", "The machine is short of memory", "Close the heaviest app."],
   [/^disk/, "disk", "The disk is almost full", "Free some space with Clean."],
   [/^net/, "globe", "The network is saturated", "A transfer is taking the whole line."],
+  [/^gpu_lost/, "alert", "A graphics card stopped answering", "A restart usually brings it back."],
+  [/^gpu_hot/, "alert", "A graphics card is getting hot", "Check the airflow around it."],
   [/^ollama/, "box", "An idle AI model is holding memory", "It can be unloaded, it reloads on demand."],
   [/^vm/, "box", "A virtual machine is holding memory", "Stop it if you are not using it."],
   [/^fleet/, "cpu", "Many AI sessions are open", "Close the ones you have finished with."],
@@ -323,7 +327,7 @@ async function tick() {
   }
   const age = $("age"); age.lastElementChild.textContent = d.age_label || ""; age.classList.toggle("is-stale", !!d.stale);
   document.body.classList.toggle("is-stale", !!d.stale);
-  mc.vitals = d.vitals || {}; mc.worst = d.worst || "ok"; mc.findings = d.findings || [];
+  mc.vitals = d.vitals || {}; mc.limits = d.limits || {}; mc.worst = d.worst || "ok"; mc.findings = d.findings || [];
   const sev = overallSeverity(), worst = $("worst"); worst.className = "worst sev-" + sev;
   show(worst, h("i"), h("span", null, ({ ok: "All good", info: "All good", low: "All good", medium: "To watch", high: "Needs attention", critical: "Act now" })[sev] || "To watch"));
   renderVitals(mc.vitals); paintMachine();

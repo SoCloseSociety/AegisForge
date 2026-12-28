@@ -21,7 +21,7 @@ uvx --from git+https://github.com/SoCloseSociety/AegisForge aegis gc --scan
   <img src="https://img.shields.io/badge/macOS-12%2B-575ECF?style=flat-square&logo=apple&logoColor=white" alt="macOS 12+">
   <img src="https://img.shields.io/badge/Windows%20%7C%20Linux-core-575ECF?style=flat-square" alt="Windows and Linux core support">
   <img src="https://img.shields.io/badge/license-MIT-575ECF?style=flat-square" alt="License">
-  <img src="https://img.shields.io/badge/modules-33-575ECF?style=flat-square" alt="33 modules">
+  <img src="https://img.shields.io/badge/modules-35-575ECF?style=flat-square" alt="35 modules">
   <img src="https://img.shields.io/badge/commands-32-575ECF?style=flat-square" alt="32 commands">
   <img src="https://img.shields.io/badge/telemetry-none-brightgreen?style=flat-square" alt="No telemetry">
   <img src="https://img.shields.io/badge/cost-$0-brightgreen?style=flat-square" alt="Zero Cost">
@@ -49,7 +49,7 @@ uvx --from git+https://github.com/SoCloseSociety/AegisForge aegis gc --scan
 
 If you have ever searched for *"how to clean my Mac"*, *"free CCleaner alternative for macOS"*, *"free up disk space on Mac"*, *"why is my Mac slow"*, or *"macOS system monitor CLI"* -- this is the tool, and it never phones home.
 
-**32 commands** · **33 modules** · **Live dashboard** · **Sentinel always-on watchdog** · **Keyboard shortcuts that execute real actions** · **Autopilot daemon** · **Thermal management** · **Security &amp; malware scanner** · **Docker manager** · **100% local, zero telemetry**
+**32 commands** · **35 modules** · **Live dashboard** · **Sentinel always-on watchdog** · **Keyboard shortcuts that execute real actions** · **Autopilot daemon** · **Thermal management** · **Security &amp; malware scanner** · **Docker manager** · **100% local, zero telemetry**
 
 ### Why developers pick AegisForge
 
@@ -83,14 +83,15 @@ macOS-only command exits cleanly with a "requires macOS" notice off-mac.
 | `docker` management | ✅ | ✅ | ✅ |
 | `health` score | ✅ | ✅ (core checks, pending restart, drive health, all fixed drives) | ✅ (core checks) |
 | **`sentinel`** monitor + auto-remediation | ✅ | ✅ (Task Scheduler) | ✅ (systemd --user timer, cron fallback) |
-| **`guard`** safe autonomous remediation <sup>3</sup> | opt-in | opt-in | ✅ (dry-run by default) |
+| **`guard`** safe autonomous remediation <sup>3</sup> | opt-in | opt-in | ✅ (automatic) |
 | Live `dashboard` (TUI) | ✅ | ✅ | ✅ |
 | `security` (pf, SIP, FileVault, Gatekeeper) | ✅ | -- | -- |
 | `security` (nftables/ufw, listening ports, SSH, AppArmor, updates, LUKS, failed logins, sudoers, PATH, Secure Boot, fail2ban) <sup>4</sup> | -- | -- | ✅ |
 | `security` (Defender or the active antivirus, firewall profiles, BitLocker, UAC, Windows Update + pending restart, Remote Desktop, SMBv1, listening ports, Secure Boot, startup items) <sup>5</sup> | -- | ✅ | -- |
 | `startup` (systemd units + XDG autostart) / `uninstall` (apt, flatpak, pipx, pip --user) / `auto` | ✅ | -- | ✅ |
 | `startup` (Run keys, startup folders, scheduled tasks) / `uninstall` (installed programs, vendor uninstaller) / `auto` <sup>5</sup> | -- | ✅ | -- |
-| `privacy` / `focus` | ✅ | -- | -- |
+| `privacy` | ✅ | ✅ | ✅ |
+| `focus` | ✅ | -- | -- |
 
 <sup>1</sup> Core paths only (temp, caches, logs, dev caches) route through the
 cross-platform layer. `clean --browsers` uses macOS browser-profile paths, so it finds
@@ -113,6 +114,7 @@ Linux RLIMIT_NICE that allows it; a stock desktop user cannot, so the guard goes
 straight to the pause). A pause is written to disk (atomic, locked) before the
 SIGSTOP, a systemd --user timer resumes it even if the sampler never runs again,
 and every sample resumes a stopped allow-listed process that has no pause record.
+On Linux it is automatic (`guard_mode` `act`; `dry-run` and `off` exist).
 In `act` mode every step is logged as a dry-run on an earlier sample first, at most
 6 actions an hour. `aegis guard --undo` (and `aegis sentinel --pause` / `--uninstall`,
 which undo first) reverts every change it can and reports, and keeps, any it cannot.

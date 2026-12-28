@@ -498,7 +498,8 @@ def _find_suspicious_connections() -> list[str] | None:
 
 
 def _find_remote_tools() -> list[str]:
-    found = []
+    """One line per TOOL: a service and its tray icon are one way in, not two."""
+    tools: dict = {}
     for p in psutil.process_iter(["pid", "name", "memory_info"]):
         try:
             pname = (p.info["name"] or "").lower()
@@ -506,11 +507,13 @@ def _find_remote_tools() -> list[str]:
                 if tool in pname:
                     mem = p.info.get("memory_info")
                     ram = mem.rss if mem else 0
-                    found.append(f"PID {p.info['pid']}: {p.info['name']} ({format_size(ram)})")
+                    t = tools.setdefault((p.info["name"] or tool).lower(), [p.info["name"], [], 0])
+                    t[1].append(p.info["pid"])
+                    t[2] += ram
                     break
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
-    return found
+    return [f"PID {', '.join(map(str, pids))}: {name} ({format_size(ram)})" for name, pids, ram in tools.values()]
 
 
 def _find_suspicious_processes() -> list[str]:

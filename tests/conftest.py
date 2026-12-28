@@ -15,6 +15,16 @@ import pytest
 def _hermetic_linux_sampler(monkeypatch):
     """run_sample() in a test must see neither this machine's volumes, swap and
     PSI nor its /proc: the tests that cover those paths put them back."""
-    from macmon_core import aegis, sentinel
+    from macmon_core import aegis, autotune, gpu, notices, sentinel
     monkeypatch.setattr(aegis, "FAST_SCAN", False)
     monkeypatch.setattr(sentinel, "_linux_vitals", lambda cfg, astate: {})
+    # thresholds must not depend on the machine that runs the tests, nor its graphics cards
+    monkeypatch.setattr(autotune, "profile", lambda hw=None: {})
+    monkeypatch.setattr(gpu, "cards", lambda *a, **k: [])
+    monkeypatch.setattr(gpu, "nvidia_asleep", lambda *a, **k: False)
+    # ... nor its policy files, whose notify_cmd would put a test's alert on the real screen
+    from pathlib import Path
+    monkeypatch.setattr(sentinel, "SYSTEM_CONF", Path("/nonexistent/aegis-system.json"))
+    monkeypatch.setattr(sentinel, "CONF", Path("/nonexistent/aegis-user.json"))
+    real_show = notices.show
+    monkeypatch.setattr(notices, "show", lambda n, os_name=None, run=None: real_show(n, os_name, run) if run else False)

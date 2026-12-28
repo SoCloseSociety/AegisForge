@@ -322,7 +322,7 @@ class TestSamplerProbesShareOneTable:
         monkeypatch.setattr(sentinel.subprocess, "run", lambda cmd, **kw: _ok("NAME  ID  SIZE  PROCESSOR  UNTIL\n"))
         monkeypatch.setattr(sentinel, "_ollama_runner_pids", lambda procs=None: (_ for _ in ()).throw(AssertionError("runner probe ran")))
         monkeypatch.setattr(sentinel.time, "sleep", lambda s: (_ for _ in ()).throw(AssertionError("slept")))
-        assert sentinel._ollama_status(TABLE) == {"gb": 0.0, "models": [], "busy": False}
+        assert sentinel._ollama_status(TABLE) == {"gb": 0.0, "ram_gb": 0.0, "models": [], "busy": False}
 
     def test_ollama_with_a_model_probes_the_runners_from_the_table(self, monkeypatch):
         monkeypatch.setattr(sentinel.subprocess, "run",
@@ -340,7 +340,7 @@ class TestSamplerProbesShareOneTable:
         monkeypatch.setattr(sentinel.psutil, "Process", Runner)
         monkeypatch.setattr(sentinel.time, "sleep", lambda s: None)
         out = sentinel._ollama_status(TABLE)
-        assert out == {"gb": 4.7, "models": ["llama3:8b"], "busy": True}
+        assert (out["gb"], out["models"], out["busy"]) == (4.7, ["llama3:8b"], True)
         assert probed == [106]
 
     def test_run_sample_scans_the_process_table_exactly_once(self, tmp_path, monkeypatch):

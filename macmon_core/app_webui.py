@@ -102,8 +102,15 @@ def status_dict() -> dict:
     findings = [{"severity": _severity(mb._finding_severity(f)), "text": mb._finding_text(f)}
                 for f in snap.get("findings", [])]
     label, stale = _age_label(snap.get("age_s"))
+    try:                                   # the lines this machine is judged by (see autotune.py)
+        from . import sentinel
+        cfg = sentinel._conf()
+        limits = {k: float(cfg[k]) for k in ("ram_pct", "ram_critical", "swap_used_gb", "swap_critical_gb", "disk_free_gb")}
+    except Exception:
+        limits = {}
     return {
         "vitals": snap.get("vitals", {}),
+        "limits": limits,
         "worst": _severity(snap.get("worst", "ok")),
         "findings": findings,
         "alerts": snap.get("alerts", []),

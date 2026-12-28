@@ -672,18 +672,15 @@ class TestSecurityOsGate:
 
 
 class TestBigFilesSkipsMountPoints:
-    def test_scan_skips_the_dangerous_absolute_paths(self, monkeypatch):
+    def test_scan_skips_the_dangerous_absolute_paths(self, monkeypatch, tmp_path):
         from macmon_core import disk
-        dirs = ["home", "proc", "dev", "Volumes", "System"]   # yielded object; pruned in place
-
-        def fake_walk(base):
-            yield "/", dirs, []                               # only the top level of "/"
-        monkeypatch.setattr(disk.os, "walk", fake_walk)
-        monkeypatch.setattr(disk, "IS_LINUX", False)          # Linux also stays on one device (test_linux_vitals.py)
-        disk._scan_big_files(disk.Path("/"), 1)
-        # /proc, /dev, /Volumes are pruned; /System stays (only /System/Volumes is a mount)
-        assert "home" in dirs and "System" in dirs
-        assert "proc" not in dirs and "dev" not in dirs and "Volumes" not in dirs
+        for d in ("home", "proc", "dev", "System/Volumes", "System/Other"):
+            (tmp_path / d).mkdir(parents=True)
+            (tmp_path / d / "big").write_bytes(b"x" * 9000)
+        monkeypatch.setattr(disk, "SKIP_MOUNTS", {str(tmp_path / d) for d in ("proc", "dev", "System/Volumes")})
+        found = {str(disk.Path(f["path"]).parent.relative_to(tmp_path)).replace("\\", "/")
+                 for f in disk._scan_big_files(tmp_path, 1)}
+        assert found == {"home", "System/Other"}        # /System stays, only /System/Volumes is a mount
 
     def test_both_disk_walkers_share_the_mount_skip_set(self):
         # _scan_big_files and _disk_entries must prune the SAME mount points, and

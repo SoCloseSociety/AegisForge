@@ -46,7 +46,7 @@ def run_docker(
         return
 
     if prune:
-        _docker_prune(yes)
+        _docker_prune(yes, with_volumes=volumes)
         return
     if stop_all:
         _docker_stop_all(yes)
@@ -314,7 +314,7 @@ def _list_volumes(json_out: bool = False):
     # Dangling volumes
     out, _, rc = run_cmd(["docker", "volume", "ls", "-f", "dangling=true", "-q"], timeout=5)
     if rc == 0 and out.strip():
-        console.print(f"[yellow]Unused volumes: {len(out.strip().splitlines())} (use --prune to clean)[/]")
+        console.print(f"[yellow]Unused volumes: {len(out.strip().splitlines())} (they hold data; `--prune --volumes` removes them)[/]")
 
 
 def _list_networks(json_out: bool = False):
@@ -354,7 +354,7 @@ def _docker_stats():
         pass
 
 
-def _docker_prune(force_yes: bool = False):
+def _docker_prune(force_yes: bool = False, with_volumes: bool = False):
     console.print(Panel("[bold red]aegis docker --prune[/] -- Full Docker Cleanup", border_style="red"))
 
     # Show what will be cleaned
@@ -365,12 +365,14 @@ def _docker_prune(force_yes: bool = False):
     steps = [
         ("Stopped containers", ["docker", "container", "prune", "-f"]),
         ("Dangling images", ["docker", "image", "prune", "-f"]),
-        ("Unused volumes", ["docker", "volume", "prune", "-f"]),
         ("Build cache", ["docker", "builder", "prune", "-f"]),
         ("Unused networks", ["docker", "network", "prune", "-f"]),
     ]
+    # A volume is data (a database whose container is only stopped), not a cache.
+    if with_volumes:
+        steps.append(("Unused volumes", ["docker", "volume", "prune", "-f"]))
 
-    if not confirm_action("Run full Docker prune? This removes stopped containers, dangling images, unused volumes, build cache, and unused networks.", force_yes=force_yes):
+    if not confirm_action("Run full Docker prune? This removes stopped containers, dangling images, build cache and unused networks" + (", AND THE DATA in unused volumes." if with_volumes else ". Volumes (data) are kept."), force_yes=force_yes):
         return
 
     for name, cmd in steps:

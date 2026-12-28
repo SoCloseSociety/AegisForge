@@ -652,6 +652,7 @@ a.btn { text-decoration: none; }
 .machine-row { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: var(--sp-4); align-items: stretch; }
 .machine-card { padding: var(--sp-4); background: radial-gradient(70% 60% at 50% 40%, var(--surface-2), transparent 75%), var(--surface); }
 .machine-svg { display: block; width: 100%; height: auto; max-height: 52vh; }
+.machine-svg.has-gpu { max-height: 62vh; }
 .machine-hint { margin-top: var(--sp-3); font-size: var(--fs-sm); color: var(--muted); text-align: center; }
 .m-case { fill: var(--bg-2); stroke: var(--border-strong); stroke-width: 1.5; }
 .mz { cursor: pointer; outline: none; color: var(--text-2); }

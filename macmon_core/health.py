@@ -72,7 +72,8 @@ def _run_all_checks() -> list[dict]:
     zombies = sum(1 for p in psutil.process_iter(["status"]) if p.info.get("status") == psutil.STATUS_ZOMBIE)
     checks.append({
         "name": "Zombie Processes",
-        "status": "fail" if zombies > 5 else "warn" if zombies > 0 else "pass",
+        # a finished child waits a moment for its parent, always: only a pile of them means something
+        "status": "fail" if zombies > 50 else "warn" if zombies > 10 else "pass",
         "detail": f"{zombies} zombie processes",
         "fix_hint": f"Run `aegis sweep --zombies` to clean {zombies} zombies",
         "value": zombies,
@@ -131,6 +132,7 @@ def _run_all_checks() -> list[dict]:
         "name": "CPU Load (5min avg)",
         "status": "fail" if load_ratio > 2.0 else "warn" if load_ratio > 1.0 else "pass",
         "detail": f"Load: {load5:.2f} ({load_ratio:.2f}x cores)",
+        "fix_hint": "Too much runs at once: `aegis ps --sort cpu` shows what",
         "value": load_ratio,
     })
 
@@ -172,6 +174,14 @@ def _run_all_checks() -> list[dict]:
         })
 
     # node_modules count estimate
+    # graphics cards: temperature against the card's own limit, memory, load
+    if not IS_MAC:
+        try:
+            from . import gpu
+            checks.extend(gpu.health_rows(gpu.cards()))
+        except Exception:
+            pass
+
     nm_count = _estimate_node_modules()
     checks.append({
         "name": "node_modules Count",
@@ -217,7 +227,7 @@ def _run_all_checks() -> list[dict]:
     else:
         checks.append({
             "name": "Last Full Clean",
-            "status": "warn",
+            "status": "unknown",          # nothing is wrong with a machine nobody cleaned yet
             "detail": "Never run",
             "fix_hint": "Run `aegis clean --all` for first cleanup",
             "value": 999,
@@ -337,7 +347,7 @@ def _check_docker_usage():
         "name": "Docker Disk Usage",
         "status": "fail" if gb > 30 else "warn" if gb > 10 else "pass",
         "detail": f"{format_size(int(reclaimable))} reclaimable",
-        "fix_hint": "Run `aegis docker --prune`",
+        "fix_hint": "Run `aegis docker --prune` (volumes, your data, are kept)",
         "value": gb,
     }
 

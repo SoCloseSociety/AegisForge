@@ -810,6 +810,11 @@ def detect_load(t: dict, cfg: dict):
     ld = t.get("load")
     if not ld or ld["sustained"] < _int(cfg, "load_sustain", 3, lo=1):
         return None
+    # Linux says how much of the last minute somebody really waited for a processor: a long
+    # queue of background work that keeps nobody waiting is a busy machine, not a sick one
+    p = t.get("psi") or []
+    if p and _as_float(p[-1].get("cpu_some")) < _num(cfg, "psi_cpu_some", 60.0) and p[-1].get("cpu_some") is not None:
+        return None
     top = ", ".join(f"{nm} {pct:.0f}%" for nm, pct, _ in (t.get("topn") or [])[:3]) or "n/a"
     return Finding("load", "load catastrophe",
                    f"Load {ld['load1']:.1f} on {ld['ncpu']} cores ({ld['ratio']:.1f}x) for {ld['sustained']} samples "

@@ -109,7 +109,7 @@ def gather() -> dict:
             "disk_free_gb": latest.get("disk_free_gb"),
         }
         # Linux samples only: which volume that is, every volume, memory stall, zram
-        out["vitals"].update({k: latest[k] for k in ("disk_vol", "disk_pct", "vols", "vol_low", "psi", "zram")
+        out["vitals"].update({k: latest[k] for k in ("disk_vol", "disk_pct", "vols", "vol_low", "psi", "zram", "gpu")
                               if k in latest})
         t = aegis.trends(rows, cfg, now)
         findings = []
