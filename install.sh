@@ -4,7 +4,8 @@
 # State stays in ~/.macmon (unchanged by the rename: existing configs keep working).
 set -e
 
-MACMON_DIR="${HOME:?HOME is not set}/.macmon"
+: "${HOME:?HOME is not set}"
+MACMON_DIR="$HOME/.macmon"
 VENV_DIR="$MACMON_DIR/venv"
 APP_DIR="$MACMON_DIR/app"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
