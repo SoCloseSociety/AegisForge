@@ -34,19 +34,7 @@ say "Ensuring build deps (rumps, pyobjc, pyinstaller) in $VENV"
 "$PY" -m pip install -q --upgrade "PySide6>=6.6" "pywebview>=5" "rumps>=0.4" "pyobjc-framework-Cocoa>=10" \
   pyinstaller pyinstaller-hooks-contrib >/dev/null
 
-# 2. Render the monochrome menu-bar template glyph from the brand mono mark.
-MONO_SVG="${AEGIS_MONO_SVG:-../NeoBot-aegisforge-wt/compute-node/aegisforge-brand/icon/aegisforge-mark-mono.svg}"
-OUT_PNG="assets/aegisforge-menubar.png"
-if [ ! -f "$OUT_PNG" ] && [ -f "$MONO_SVG" ]; then
-  say "Rendering menu-bar template glyph -> $OUT_PNG"
-  if command -v rsvg-convert >/dev/null 2>&1; then
-    rsvg-convert -w 44 -h 44 "$MONO_SVG" -o "$OUT_PNG" || true
-  elif "$PY" -c "import cairosvg" 2>/dev/null; then
-    "$PY" -c "import cairosvg,sys; cairosvg.svg2png(url='$MONO_SVG', write_to='$OUT_PNG', output_width=44, output_height=44)" || true
-  else
-    echo "  (no SVG renderer -- the app falls back to a text title; install librsvg or cairosvg to get the glyph)"
-  fi
-fi
+# 2. The icons (app + menu bar) are committed: scripts/make_icons.py makes them.
 
 # 3. Freeze. --windowed = .app bundle; collect the package + native-heavy deps
 # so the frozen app does not die with ModuleNotFoundError (the build_sentinel.sh

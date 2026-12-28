@@ -32,7 +32,7 @@ echo -e "${NC}"
 # ── Cleanup ─────────────────────────────────────────────────────────────
 echo -e "${CYAN}Cleaning previous builds...${NC}"
 # Only what this script builds: dist/ also holds AegisForge.app and its DMG.
-rm -rf "$APP_BUNDLE" "$DMG_PATH" "$SCRIPT_DIR/dist/macmon.iconset" "$SCRIPT_DIR/dist/dmg_staging"
+rm -rf "$APP_BUNDLE" "$DMG_PATH" "$SCRIPT_DIR/dist/dmg_staging"
 mkdir -p "$SCRIPT_DIR/dist"
 
 # ── Create .app bundle structure ────────────────────────────────────────
@@ -116,100 +116,9 @@ LAUNCHER_EOF
 
 chmod +x "$APP_BUNDLE/Contents/MacOS/macmon-launcher"
 
-# ── Generate app icon ───────────────────────────────────────────────────
-echo -e "${CYAN}Generating app icon...${NC}"
-
-# Create a simple icon using sips + iconutil if possible
-ICONSET_DIR="$SCRIPT_DIR/dist/macmon.iconset"
-mkdir -p "$ICONSET_DIR"
-
-# Generate icon with Python (creates a simple gradient icon with text)
-python3 << 'PYICON_EOF'
-import struct, zlib, os
-
-def create_png(width, height, filename):
-    """Create a simple PNG icon with gradient background and M letter."""
-    pixels = []
-    for y in range(height):
-        row = []
-        for x in range(width):
-            # Blue-to-cyan gradient background
-            r = int(20 + (x / width) * 30)
-            g = int(80 + (y / height) * 80)
-            b = int(180 + (x / width) * 75)
-
-            # Draw "M" letter in center
-            cx, cy = x / width, y / height
-            in_m = False
-
-            # M shape boundaries (rough)
-            if 0.25 < cx < 0.75 and 0.2 < cy < 0.8:
-                # Left vertical bar
-                if 0.25 < cx < 0.33:
-                    in_m = True
-                # Right vertical bar
-                elif 0.67 < cx < 0.75:
-                    in_m = True
-                # Left diagonal
-                elif 0.33 <= cx <= 0.50 and abs(cy - 0.2 - (cx - 0.33) * 3.5) < 0.12:
-                    in_m = True
-                # Right diagonal
-                elif 0.50 <= cx <= 0.67 and abs(cy - 0.2 - (0.67 - cx) * 3.5) < 0.12:
-                    in_m = True
-
-            if in_m:
-                r, g, b = 255, 255, 255
-
-            # Rounded corners
-            corner_r = width * 0.18
-            for (ccx, ccy) in [(corner_r, corner_r), (width - corner_r, corner_r),
-                               (corner_r, height - corner_r), (width - corner_r, height - corner_r)]:
-                dx, dy = x - ccx, y - ccy
-                if ((x < corner_r or x > width - corner_r) and
-                    (y < corner_r or y > height - corner_r)):
-                    if dx*dx + dy*dy > corner_r*corner_r:
-                        r, g, b = 0, 0, 0  # transparent (black for simplicity)
-
-            row.extend([r, g, b])
-        pixels.append(bytes(row))
-
-    # Build PNG
-    def chunk(chunk_type, data):
-        c = chunk_type + data
-        return struct.pack('>I', len(data)) + c + struct.pack('>I', zlib.crc32(c) & 0xFFFFFFFF)
-
-    header = b'\x89PNG\r\n\x1a\n'
-    ihdr = chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0))
-
-    raw = b''
-    for row in pixels:
-        raw += b'\x00' + row
-    idat = chunk(b'IDAT', zlib.compress(raw, 9))
-    iend = chunk(b'IEND', b'')
-
-    with open(filename, 'wb') as f:
-        f.write(header + ihdr + idat + iend)
-
-# Canonical iconset sizes (relative to SCRIPT_DIR, cd'd at the top)
-iconset = "dist/macmon.iconset"
-sizes = [16, 32, 128, 256, 512]
-for s in sizes:
-    create_png(s, s, f"{iconset}/icon_{s}x{s}.png")
-    create_png(s * 2, s * 2, f"{iconset}/icon_{s}x{s}@2x.png")
-
-print("Icon PNGs generated")
-PYICON_EOF
-
-# Convert iconset to icns
-if command -v iconutil &>/dev/null; then
-    iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/macmon.icns" 2>/dev/null && \
-        echo -e "${GREEN}Icon created${NC}" || \
-        echo -e "${YELLOW}Icon creation skipped (non-critical)${NC}"
-else
-    echo -e "${YELLOW}iconutil not found, skipping icon${NC}"
-fi
-
-rm -rf "$ICONSET_DIR"
+# ── App icon ───────────────────────────────────────────────────
+# One icon everywhere: scripts/make_icons.py draws it, this only copies it.
+cp "$SCRIPT_DIR/assets/aegisforge.icns" "$APP_BUNDLE/Contents/Resources/macmon.icns"
 
 # ── Create DMG ──────────────────────────────────────────────────────────
 echo -e "${CYAN}Creating DMG...${NC}"
