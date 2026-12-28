@@ -199,7 +199,10 @@ def _security_checks(progress=None) -> tuple[int, list[dict]]:
         score -= 15
 
     # 5. Suspicious connections
-    if sus_conns:
+    if sus_conns is None:
+        findings.append({"name": "Suspicious Connections", "status": "warn",
+                         "detail": "Could not check (lsof failed)"})
+    elif sus_conns:
         findings.append({
             "name": "Suspicious Connections",
             "status": "fail",
@@ -361,10 +364,21 @@ def _check_firewall() -> dict:
 
 def _check_sip() -> dict:
     out, _, rc = run_cmd(["csrutil", "status"], timeout=5)
-    if rc == 0:
-        if "enabled" in out.lower():
+    # Only the "status:" value counts. With a custom configuration it reads
+    # "unknown (Custom Configuration)" and is followed by one line per
+    # protection, some "enabled", some "disabled".
+    m = re.search(r"status:\s*([^\n]+)", out, re.I)
+    state = m.group(1).lower() if m else ""
+    if rc == 0 and state:
+        if "custom" in state or state.startswith("unknown"):
+            return {
+                "name": "System Integrity Protection", "status": "warn",
+                "detail": "Custom configuration: partly disabled",
+                "fix_hint": "Boot to Recovery > Terminal > csrutil enable",
+            }
+        if state.startswith("enabled"):
             return {"name": "System Integrity Protection", "status": "pass", "detail": "Enabled"}
-        else:
+        if state.startswith("disabled"):
             return {
                 "name": "System Integrity Protection", "status": "fail",
                 "detail": "DISABLED -- your system is vulnerable",
@@ -374,16 +388,18 @@ def _check_sip() -> dict:
 
 
 def _check_gatekeeper() -> dict:
-    out, _, rc = run_cmd(["spctl", "--status"], timeout=5)
-    if rc == 0:
-        if "enabled" in out.lower():
-            return {"name": "Gatekeeper", "status": "pass", "detail": "Enabled"}
-        else:
-            return {
-                "name": "Gatekeeper", "status": "fail",
-                "detail": "DISABLED",
-                "fix_hint": "Enable: sudo spctl --master-enable",
-            }
+    # The text decides, not the exit code: a disabled Gatekeeper may exit
+    # non-zero, and the message can be on either stream.
+    out, err, _ = run_cmd(["spctl", "--status"], timeout=5)
+    low = (out + err).lower()
+    if "assessments enabled" in low:
+        return {"name": "Gatekeeper", "status": "pass", "detail": "Enabled"}
+    if "assessments disabled" in low:
+        return {
+            "name": "Gatekeeper", "status": "fail",
+            "detail": "DISABLED",
+            "fix_hint": "Enable: System Settings > Privacy & Security > Allow applications from",
+        }
     return {"name": "Gatekeeper", "status": "warn", "detail": "Could not check"}
 
 
@@ -392,7 +408,9 @@ def _check_filevault() -> dict:
     if rc == 0:
         if re.search(r"FileVault is On", out):
             return {"name": "FileVault Encryption", "status": "pass", "detail": "Enabled"}
-        else:
+        if "Encryption in progress" in out:
+            return {"name": "FileVault Encryption", "status": "warn", "detail": "Encryption in progress"}
+        if re.search(r"FileVault is Off", out):
             return {
                 "name": "FileVault Encryption", "status": "fail",
                 "detail": "DISABLED -- disk not encrypted",
@@ -439,13 +457,16 @@ def _suspicious_port_hit(name_col: str, state: str):
     return None
 
 
-def _find_suspicious_connections() -> list[str]:
+def _find_suspicious_connections() -> list[str] | None:
+    """Suspicious connections, or None when they could not be listed: a probe
+    that failed or timed out must not read as "nothing found"."""
     suspicious = []
 
     # Use lsof for connection scanning (no root needed)
     out, _, rc = run_cmd(["lsof", "+c", "0", "-i", "-n", "-P"], timeout=15)
-    if rc != 0:
-        return suspicious
+    # lsof exits 1 as soon as one item could not be read, with a valid listing.
+    if rc != 0 and not out.strip():
+        return None
 
     for line in out.splitlines()[1:]:  # Skip header
         parsed = _parse_lsof_line(line)
@@ -468,7 +489,7 @@ def _find_remote_tools() -> list[str]:
     found = []
     for p in psutil.process_iter(["pid", "name", "memory_info"]):
         try:
-            pname = p.info["name"].lower()
+            pname = (p.info["name"] or "").lower()
             for tool in KNOWN_REMOTE_TOOLS:
                 if tool in pname:
                     mem = p.info.get("memory_info")
@@ -484,7 +505,7 @@ def _find_suspicious_processes() -> list[str]:
     found = []
     for p in psutil.process_iter(["pid", "name", "exe", "cmdline"]):
         try:
-            pname = p.info["name"].lower()
+            pname = (p.info["name"] or "").lower()
             for sus in SUSPICIOUS_PROCESS_NAMES:
                 if sus in pname:
                     found.append(f"PID {p.info['pid']}: {p.info['name']}")
@@ -645,7 +666,7 @@ def _scan_connections(json_out: bool = False):
     console.print(Panel("[bold]aegis security --connections[/] -- Live Connection Audit", border_style="red"))
 
     out, _, rc = run_cmd(["lsof", "+c", "0", "-i", "-n", "-P"], timeout=15)
-    if rc != 0:
+    if rc != 0 and not out.strip():
         console.print("[yellow]Could not scan connections. Try with sudo.[/]")
         return
 
@@ -864,7 +885,8 @@ def _show_firewall():
     if rc == 0:
         console.print("\n[bold]Application Rules:[/]")
         for line in out.splitlines():
-            if "ALF" in line or ":" in line:
+            # "1 : /Applications/Foo.app" then "( Allow incoming connections )"
+            if "ALF" in line or ":" in line or line.strip().startswith("("):
                 if "ALLOW" in line.upper():
                     console.print(f"  [green]{line.strip()}[/]")
                 elif "BLOCK" in line.upper() or "DENY" in line.upper():
@@ -889,6 +911,12 @@ def _valid_ip(ip: str) -> bool:
         return False
 
 
+def _blocks_too_much(ip: str) -> bool:
+    """Loopback, the unspecified address, or a /0: every connection would drop."""
+    net = ipaddress.ip_network(ip, strict=False)
+    return net.prefixlen == 0 or net.network_address.is_loopback or net.network_address.is_unspecified
+
+
 def _rule_ips(line: str) -> set:
     """Extract the IP tokens from a pf rule line for exact matching."""
     ips = set()
@@ -904,6 +932,10 @@ def _rule_ips(line: str) -> set:
 def _block_ip(ip: str):
     if not _valid_ip(ip):
         console.print(f"[red]Invalid IP address or network: {ip}[/]")
+        return
+
+    if _blocks_too_much(ip):
+        console.print(f"[red]Refusing to block {ip}: it covers this machine itself or the whole Internet.[/]")
         return
 
     console.print(f"[red]Blocking IP: {ip}[/]")
@@ -950,10 +982,12 @@ def _unblock_ip(ip: str):
     content = "\n".join(new_lines).strip()
     anchor_file.write_text(content + "\n" if content else "")
 
-    if content:
-        run_cmd(["pfctl", "-a", PF_ANCHOR, "-f", str(anchor_file)], sudo=True, timeout=10)
-    else:
-        run_cmd(["pfctl", "-a", PF_ANCHOR, "-F", "rules"], sudo=True, timeout=10)
+    args = ["-f", str(anchor_file)] if content else ["-F", "rules"]
+    _, err, rc = run_cmd(["pfctl", "-a", PF_ANCHOR, *args], sudo=True, timeout=10)
+    if rc != 0:
+        console.print(f"[yellow]{ip} removed from {anchor_file}, but pf still blocks it ({err.strip() or 'pfctl failed'}).[/]")
+        console.print(f"[yellow]Apply it with: sudo pfctl -a {PF_ANCHOR} {' '.join(args)}[/]")
+        return
     console.print(f"[green]Unblocked {ip}.[/]")
     log_action("security_unblock_ip", ip)
 
@@ -1082,6 +1116,5 @@ def _show_security_rules():
         content = blocked_file.read_text().strip()
         if content:
             console.print("\n[bold]Blocked IPs:[/]")
-            ips = set(re.findall(r'from ([\d\.]+)', content))
-            for ip in ips:
+            for ip in sorted(set().union(*(_rule_ips(l) for l in content.splitlines()))):
                 console.print(f"  [red]{ip}[/]")

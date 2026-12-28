@@ -81,6 +81,9 @@ class FakeProc:
     def terminal(self):
         return None
 
+    def create_time(self):
+        return self.info["create_time"]
+
     def memory_info(self):
         return self.info["memory_info"]
 
@@ -277,7 +280,6 @@ class TestUninstallerKillPath:
     def test_refuses_protected(self, monkeypatch, pid, name):
         killed = []
         _install_process_table(monkeypatch, [FakeProc(pid, name, killed=killed)])
-        monkeypatch.setattr(uninstaller, "_get_bundle_executable", lambda app: "")
         monkeypatch.setattr(uninstaller.time, "sleep", lambda s: None)
         buf = _capture(monkeypatch, uninstaller)
         uninstaller._kill_app_processes(name)
@@ -287,7 +289,6 @@ class TestUninstallerKillPath:
     def test_ordinary_app_is_terminated_then_killed(self, monkeypatch):
         killed = []
         _install_process_table(monkeypatch, [FakeProc(HIGH_PID, "Spotify", killed=killed)])
-        monkeypatch.setattr(uninstaller, "_get_bundle_executable", lambda app: "")
         monkeypatch.setattr(uninstaller.time, "sleep", lambda s: None)
         _capture(monkeypatch, uninstaller)
         uninstaller._kill_app_processes("Spotify")
@@ -506,7 +507,7 @@ class TestPortsPsutilFirst:
         monkeypatch.setattr(processes, "run_cmd", run_cmd)
         buf = _capture(monkeypatch, processes)
         processes.manage_ports()
-        assert ["lsof", "-ti", "tcp:3000"] in calls
+        assert ["lsof", "-nP", "-sTCP:LISTEN", "-ti", "tcp:3000"] in calls   # holders, not clients
         assert "4242" in buf.getvalue()
 
     def test_no_lsof_says_so_instead_of_an_empty_table(self, monkeypatch):

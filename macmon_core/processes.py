@@ -522,6 +522,9 @@ def _kill_orphans(force_yes: bool = False) -> int:
         for o in orphans:
             try:
                 proc = psutil.Process(o["pid"])
+                # The prompt may have waited long enough for the PID to be reused
+                if o.get("create_time") and abs(proc.create_time() - o["create_time"]) > 1:
+                    continue
                 proc.terminate()
                 killed += 1
             except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -551,14 +554,14 @@ def _clean_dead_ports(force_yes: bool = False) -> int:
 
     if confirm_action(f"Kill {len(dead)} dead port holders?", force_yes=force_yes):
         killed = 0
-        # SIGKILL is Unix-only; on Windows os.kill falls back to SIGTERM
-        # (TerminateProcess), which is the strongest signal available there.
-        kill_sig = getattr(signal, "SIGKILL", signal.SIGTERM)
         for d in dead:
             try:
-                os.kill(d["pid"], kill_sig)
-                killed += 1
-            except (ProcessLookupError, PermissionError):
+                p = psutil.Process(d["pid"])
+                # Still the dead one? The PID may belong to a live process by now.
+                if p.status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
+                    p.kill()
+                    killed += 1
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
                 pass
         log_action("sweep_ports", f"killed {killed}")
         return killed
@@ -585,12 +588,7 @@ def _find_dead_port_holders(ports: list[int]) -> list[dict]:
                         "status": status,
                     })
             except (psutil.NoSuchProcess, psutil.AccessDenied):
-                dead.append({
-                    "port": conn.laddr.port,
-                    "pid": conn.pid,
-                    "name": "?",
-                    "status": "dead",
-                })
+                continue  # gone (nothing to kill) or somebody else's LIVE process
     return dead
 
 
@@ -608,21 +606,24 @@ def _find_dead_port_holders_lsof(ports: list[int]) -> list[dict]:
                         if p.status() in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
                             dead.append({"port": port, "pid": pid, "name": p.name(), "status": p.status()})
                     except (psutil.NoSuchProcess, psutil.AccessDenied):
-                        dead.append({"port": port, "pid": pid, "name": "?", "status": "dead"})
+                        continue  # gone, or somebody else's LIVE process
                 except ValueError:
                     pass
     return dead
 
 
 def _lock_is_stale(f: Path) -> bool:
-    """A .lock file is stale only if its embedded PID is dead or nobody holds
-    an flock on it. mtime age alone is not evidence."""
+    """A .lock file is stale only if its embedded PID is dead or, when it is
+    EMPTY, nobody holds an flock on it. mtime age alone is not evidence, and a
+    lock with content is a document: yarn.lock, Cargo.lock, poetry.lock."""
     try:
         content = f.read_text(errors="ignore").strip()
     except OSError:
         return False
     if content.isdigit():
         return not psutil.pid_exists(int(content))
+    if content:
+        return False
     if fcntl is None:
         return False  # cannot probe lock ownership without flock (non-Unix)
     try:
@@ -643,7 +644,7 @@ def _clean_stale_locks(force_yes: bool = False) -> int:
         for pattern in lock_patterns:
             try:
                 for f in base.glob(pattern):
-                    if not f.is_file():
+                    if f.is_symlink() or not f.is_file():
                         continue
                     # Check if PID file references a dead process
                     if f.suffix == ".pid":
@@ -729,11 +730,13 @@ def manage_ports(free_port: int = None, free_all: bool = False, force_yes: bool 
 
 
 def _port_holders(ports: list[int]):
-    """{port: [pid, ...]} for every TCP socket bound to one of `ports`.
+    """{port: [pid, ...]} for every process LISTENING on one of `ports`.
+    Only listeners: `lsof -i tcp:3000` also returns the CLIENTS of any port
+    3000, so "free port 3000" would kill the browser that has the page open.
 
     psutil.net_connections first: it works unprivileged on Windows and Linux
     (no lsof there). On macOS it raises AccessDenied for non-root, so fall back
-    to `lsof -ti tcp:PORT` exactly as before. None when neither source can
+    to `lsof -sTCP:LISTEN -ti tcp:PORT`. None when neither source can
     answer (lsof missing) -- callers print nothing rather than an empty table
     that reads as "all ports free"."""
     holders: dict[int, list[int]] = {}
@@ -743,12 +746,12 @@ def _port_holders(ports: list[int]):
         conns = None
     if conns is not None:
         for c in conns:
-            if c.laddr and c.laddr.port in ports and c.pid:
+            if c.laddr and c.laddr.port in ports and c.pid and c.status == psutil.CONN_LISTEN:
                 if c.pid not in holders.setdefault(c.laddr.port, []):
                     holders[c.laddr.port].append(c.pid)
         return holders
     for port in ports:
-        out, _, rc = run_cmd(["lsof", "-ti", f"tcp:{port}"], timeout=3)
+        out, _, rc = run_cmd(["lsof", "-nP", "-sTCP:LISTEN", "-ti", f"tcp:{port}"], timeout=3)
         if rc == -2:
             console.print("[yellow]lsof not found and psutil needs root here -- no port info available.[/]")
             return None
@@ -763,6 +766,15 @@ def _port_holders(ports: list[int]):
     return holders
 
 
+def _is_system_exe(p) -> bool:
+    """A process shipped with macOS (ControlCenter holds 5000 for AirPlay)."""
+    try:
+        exe = p.exe() or ""
+        return exe.startswith("/System/") and not exe.startswith("/System/Volumes/Data/")
+    except (psutil.AccessDenied, OSError):
+        return False
+
+
 def _free_port(port: int, force_yes: bool = False):
     holders = _port_holders([port])
     if holders is None:
@@ -775,6 +787,9 @@ def _free_port(port: int, force_yes: bool = False):
     for pid in pids:
         try:
             p = psutil.Process(pid)
+            if _is_protected_target(pid, p.name()) or _is_system_exe(p):
+                console.print(f"[yellow]{p.name()} (PID {pid}) holds port {port}: part of the system, left alone.[/]")
+                continue
             if confirm_action(f"Kill {p.name()} (PID {pid}) on port {port}?", force_yes=force_yes):
                 p.terminate()
                 killed += 1

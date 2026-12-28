@@ -5,9 +5,11 @@ import os
 import sqlite3
 import stat
 import subprocess
+from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+import psutil
 from rich.console import Console
 from rich.prompt import Confirm
 
@@ -179,13 +181,17 @@ def run_cmd(cmd: list[str], sudo: bool = False, timeout: int = 30) -> tuple[str,
     (see ``_sudo_argv``). rc -1 = timed out, -2 = executable not found."""
     cmd = _sudo_argv(cmd, sudo)
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                                stdin=subprocess.DEVNULL)
+        # errors="replace": one non-UTF-8 byte (a process name in `lsof`, a
+        # crontab comment) must not raise out of the whole scan.
+        result = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                                timeout=timeout, stdin=subprocess.DEVNULL)
         return result.stdout, result.stderr, result.returncode
     except subprocess.TimeoutExpired:
         return "", "Command timed out", -1
     except FileNotFoundError:
         return "", f"Command not found: {cmd[0]}", -2
+    except OSError as e:  # not executable, bad interpreter, wrong architecture
+        return "", f"Could not run {cmd[0]}: {e}", -2
 
 
 def admin_run(commands, timeout: int = 120) -> tuple[str, str, int]:
@@ -229,8 +235,96 @@ def admin_run(commands, timeout: int = 120) -> tuple[str, str, int]:
         return "", "osascript not found", -2
 
 
+# ── File facts shared by every scanner ───────────────────────────────────
+
+# <sys/stat.h> SF_DATALESS: an iCloud / File Provider placeholder whose content
+# is not on this disk. Python's ``stat`` only names it from 3.13 on (and has
+# never had a ``UF_DATALESS``), hence the literal.
+SF_DATALESS = 0x40000000
+
+
+def is_dataless(st) -> bool:
+    """True for an evicted iCloud file/folder. Reading it (or listing it, for a
+    folder) makes macOS DOWNLOAD it, so scanners must leave it alone."""
+    return bool(getattr(st, "st_flags", 0) & SF_DATALESS)
+
+
+def prune_dataless(root: str, dirs: list[str]) -> None:
+    """Drop evicted iCloud folders from an ``os.walk`` ``dirs`` list, in place.
+    A no-op (no extra ``lstat``) where the OS has no file flags."""
+    if not hasattr(os.stat_result, "st_flags"):
+        return
+    kept = []
+    for d in dirs:
+        try:
+            if is_dataless(os.lstat(os.path.join(root, d))):
+                continue
+        except OSError:
+            pass
+        kept.append(d)
+    dirs[:] = kept
+
+
+def disk_bytes(st) -> int:
+    """Bytes a file really holds on disk: never more than its allocated blocks.
+    A sparse file (Docker.raw: 1 TB apparent, 20 GB allocated), an evicted
+    iCloud file or an APFS-compressed one would otherwise be counted -- and
+    promised as reclaimable -- at its apparent size. Block rounding of small
+    files is deliberately not added. APFS clones cannot be told apart."""
+    blocks = getattr(st, "st_blocks", None)
+    return st.st_size if blocks is None else min(st.st_size, blocks * 512)
+
+
+def format_date(ts: float, fmt: str = "%Y-%m-%d") -> str:
+    """Local date of a file timestamp, "?" when it is out of range: a corrupt
+    mtime (year 60000) must not abort a whole report."""
+    try:
+        return datetime.fromtimestamp(ts).strftime(fmt)
+    except (OverflowError, ValueError, OSError):
+        return "?"
+
+
+_DATA_VOLUME = "/System/Volumes/Data"
+
+
+def _mount_points() -> list[str]:
+    try:
+        return [p.mountpoint for p in psutil.disk_partitions(all=True)]
+    except Exception:
+        return []
+
+
+def removal_blocker(path: Path) -> str:
+    """Why ``path`` must never be removed whole ("" = no objection): the
+    filesystem root, the home folder or a parent of it, a mounted volume or a
+    folder that contains one. Removing such a folder recursively would delete
+    the content of ANOTHER disk (a DMG, a network share, a USB key). A symlink
+    is only ever unlinked, so it is never blocked."""
+    p = str(path)
+    if os.path.islink(p) or not os.path.isdir(p):
+        return ""
+
+    def norm(s: str) -> str:
+        # The same folder is reported with or without its firmlink prefix.
+        return s[len(_DATA_VOLUME):] or "/" if s == _DATA_VOLUME or s.startswith(_DATA_VOLUME + "/") else s
+
+    real = norm(os.path.realpath(p))
+    home = norm(os.path.realpath(str(Path.home())))
+    below = real.rstrip(os.sep) + os.sep
+    if os.path.dirname(real) == real:
+        return "it is the filesystem root"
+    if home == real or home.startswith(below):
+        return "it is the home folder or contains it"
+    # Mount points are compared as strings: a stat on a dead network mount hangs.
+    for m in map(norm, _mount_points()):
+        if m == real or m.startswith(below):
+            return f"a volume is mounted at {m}"
+    return ""
+
+
 def dir_size(path: Path) -> int:
-    """Total bytes of the regular files under ``path``.
+    """Total bytes on disk of the regular files under ``path`` (see
+    ``disk_bytes``); 0 for a symlink, whose target is somewhere else.
 
     One ``lstat`` per entry (``os.walk`` + ``S_ISREG``): the previous
     ``rglob`` + ``is_file()`` + ``is_symlink()`` + ``stat()`` form cost up to
@@ -242,8 +336,11 @@ def dir_size(path: Path) -> int:
     files count once, unreadable subtrees are skipped."""
     total = 0
     seen_links: set[tuple[int, int]] = set()  # count hardlinked files once
+    if os.path.islink(path):
+        return 0
     try:
-        for root, _dirs, files in os.walk(path):
+        for root, dirs, files in os.walk(path):
+            prune_dataless(root, dirs)
             for fname in files:
                 try:
                     st = os.lstat(os.path.join(root, fname))
@@ -256,7 +353,7 @@ def dir_size(path: Path) -> int:
                     if key in seen_links:
                         continue
                     seen_links.add(key)
-                total += st.st_size
+                total += disk_bytes(st)
     except (OSError, PermissionError):
         pass
     return total
@@ -299,7 +396,7 @@ SHORT_KEYWORDS = {"go", "bun", "arc", "npm", "zed", "code", "node", "make"}
 
 
 def categorize_process(name: str) -> str:
-    name_lower = name.lower()
+    name_lower = (name or "").lower()   # psutil gives None when access is denied
     for category, keywords in get_process_categories().items():
         for kw in keywords:
             if kw in SHORT_KEYWORDS:

@@ -15,9 +15,12 @@ from .utils import (
     confirm_action,
     console,
     dir_size,
+    disk_bytes,
     format_size,
     get_db,
     log_action,
+    prune_dataless,
+    removal_blocker,
     run_cmd,
 )
 
@@ -40,34 +43,43 @@ def _pip_cache_dirs() -> list[Path]:
 
 
 def _trash_or_rm(path: Path, permanent: bool = False) -> bool:
+    blocker = removal_blocker(path)
+    if blocker:
+        console.print(f"[yellow]Skipped (refused, {blocker}): {path}[/]")
+        return False
     if permanent:
         try:
-            if path.is_dir():
+            if path.is_dir() and not path.is_symlink():
                 shutil.rmtree(path, ignore_errors=True)
             else:
                 path.unlink(missing_ok=True)
         except OSError:
             return False
-        return not path.exists()
+        return not os.path.lexists(path)
     if send2trash:
         try:
             send2trash(str(path))
-            return True
+            return not os.path.lexists(path)
         except Exception:
             pass
     console.print(f"[yellow]Skipped (Trash unavailable): {path}[/]")
     return False
 
 
-def _delete_paths(paths: list[str], permanent: bool) -> int:
-    """Delete paths, returning the number of bytes actually freed."""
+def _delete_paths(paths: list[str], permanent: bool, stale_cutoff: float = None) -> int:
+    """Delete paths, returning the number of bytes actually freed. With
+    ``stale_cutoff`` the project around each path is judged again first: work
+    may have resumed while the prompt was waiting."""
     freed = 0
     for path_str in paths:
         p = Path(path_str)
+        if stale_cutoff is not None and _project_active(p.parent, stale_cutoff):
+            console.print(f"[yellow]Skipped (project active again): {p}[/]")
+            continue
         if not p.exists():
             continue
         try:
-            size = dir_size(p) if p.is_dir() else p.stat().st_size
+            size = dir_size(p) if p.is_dir() else disk_bytes(p.lstat())
         except OSError:
             size = 0
         if _trash_or_rm(p, permanent) and not p.exists():
@@ -263,7 +275,7 @@ def _execute_gc(categories: list[dict], permanent: bool = False, force_yes: bool
                 total_freed += c["size"]
                 console.print("  [green]Go module cache cleaned[/]")
         else:
-            freed = _delete_paths(c.get("paths", []), permanent)
+            freed = _delete_paths(c.get("paths", []), permanent, c.get("stale_cutoff"))
             total_freed += freed
             console.print(f"  [green]Cleaned {c['name']} ({format_size(freed)})[/]")
 
@@ -311,7 +323,7 @@ def _interactive_gc(categories: list[dict], permanent: bool = False):
                     total_freed += c["size"]
                     console.print(f"  [green]Cleaned {c['name']}[/]")
             else:
-                freed = _delete_paths(c.get("paths", []), permanent)
+                freed = _delete_paths(c.get("paths", []), permanent, c.get("stale_cutoff"))
                 total_freed += freed
                 console.print(f"  [green]Cleaned {c['name']} ({format_size(freed)})[/]")
 
@@ -334,19 +346,68 @@ def _latest_mtime(candidates: list[Path]) -> float:
     return latest
 
 
+# Looking for one recent file stops there: an enormous tree is "active", not free.
+_ACTIVITY_SCAN_LIMIT = 50_000
+
+
+def _project_active(project: Path, cutoff: float, limit: int = None) -> bool:
+    """True when anything in the project changed since ``cutoff``: a source
+    file, or its git repository (a commit appends to logs/HEAD but leaves HEAD
+    itself untouched). Editing src/ never changes the mtime of the project
+    folder, so its own date and the lockfiles prove nothing. A date in the
+    future counts as recent. When in doubt (tree too big, unreadable): active."""
+    limit = _ACTIVITY_SCAN_LIMIT if limit is None else limit
+    home = Path.home()
+    for d in (project, *project.parents):
+        if d == home:
+            break
+        if (d / ".git").exists():
+            if _latest_mtime([d / ".git/logs/HEAD", d / ".git/HEAD"]) >= cutoff:
+                return True
+            break
+    seen = 0
+    try:
+        for root, dirs, files in os.walk(project):
+            dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "__pycache__")
+                       and not os.path.exists(os.path.join(root, d, "pyvenv.cfg"))]
+            prune_dataless(root, dirs)
+            for f in files:
+                if f == ".DS_Store":      # rewritten by merely browsing the folder
+                    continue
+                seen += 1
+                if seen > limit or os.lstat(os.path.join(root, f)).st_mtime >= cutoff:
+                    return True
+    except OSError:
+        return True
+    return False
+
+
+def _search_bases(*names: str) -> list[Path]:
+    """The existing ~/<name> project folders, each real folder once: with
+    ~/code -> ~/Documents/code the same project would be listed twice."""
+    bases, real = [], []
+    for name in names:
+        base = Path.home() / name
+        if not base.is_dir():
+            continue
+        r = os.path.realpath(base)
+        if any(r == o or r.startswith(o + os.sep) for o in real):
+            continue
+        # A later base may contain an earlier one: keep the wider of the two.
+        keep = [i for i, o in enumerate(real) if not o.startswith(r + os.sep)]
+        bases, real = [bases[i] for i in keep] + [base], [real[i] for i in keep] + [r]
+    return bases
+
+
 def _find_stale_node_modules(stale_days: int) -> dict:
     cutoff = time.time() - (stale_days * 86400)
     total_size = 0
     count = 0
     paths = []
-    home = Path.home()
 
     # Search common project directories
-    search_dirs = [
-        home / "Projects", home / "Documents", home / "Desktop",
-        home / "Developer", home / "dev", home / "code", home / "src",
-        home / "work", home / "repos",
-    ]
+    search_dirs = _search_bases("Projects", "Documents", "Desktop", "Developer",
+                                "dev", "code", "src", "work", "repos")
 
     activity_markers = ["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", ".git/HEAD"]
 
@@ -357,17 +418,18 @@ def _find_stale_node_modules(stale_days: int) -> dict:
             for root, dirs, _files in os.walk(base):
                 if ".git" in dirs:
                     dirs.remove(".git")
+                prune_dataless(root, dirs)
                 if "node_modules" not in dirs:
                     continue
                 # Never descend into node_modules -- also skips nested node_modules
                 dirs.remove("node_modules")
                 project = Path(root)
                 nm = project / "node_modules"
-                if not (project / "package.json").exists():
+                if nm.is_symlink() or not (project / "package.json").exists():
                     continue
                 # Stale only if ALL activity signals are older than cutoff
                 signals = [project] + [project / m for m in activity_markers]
-                if _latest_mtime(signals) < cutoff:
+                if _latest_mtime(signals) < cutoff and not _project_active(project, cutoff):
                     s = dir_size(nm)
                     total_size += s
                     count += 1
@@ -377,7 +439,7 @@ def _find_stale_node_modules(stale_days: int) -> dict:
         except (OSError, PermissionError):
             continue
 
-    return {"name": f"Stale node_modules (>{stale_days}d)", "size": total_size, "count": count, "paths": paths, "action": "delete"}
+    return {"name": f"Stale node_modules (>{stale_days}d)", "size": total_size, "count": count, "paths": paths, "action": "delete", "stale_cutoff": cutoff}
 
 
 def _find_stale_venvs(stale_days: int) -> dict:
@@ -385,12 +447,8 @@ def _find_stale_venvs(stale_days: int) -> dict:
     total_size = 0
     count = 0
     paths = []
-    home = Path.home()
 
-    search_dirs = [
-        home / "Projects", home / "Documents", home / "Desktop",
-        home / "Developer", home / "dev", home / "code",
-    ]
+    search_dirs = _search_bases("Projects", "Documents", "Desktop", "Developer", "dev", "code")
 
     venv_names = {".venv", "venv", "env", ".env"}
     project_markers = [".git/HEAD", "pyproject.toml", "requirements.txt", "setup.py"]
@@ -401,6 +459,7 @@ def _find_stale_venvs(stale_days: int) -> dict:
         try:
             for root, dirs, _files in os.walk(base):
                 project = Path(root)
+                prune_dataless(root, dirs)
                 for name in list(dirs):
                     if name in (".git", "node_modules"):
                         dirs.remove(name)
@@ -409,13 +468,13 @@ def _find_stale_venvs(stale_days: int) -> dict:
                         continue
                     d = project / name
                     # Guard: never touch non-venv ".env" dirs
-                    if not (d / "pyvenv.cfg").exists():
+                    if d.is_symlink() or not (d / "pyvenv.cfg").exists():
                         continue
                     dirs.remove(name)  # Don't descend into matched venvs
                     # Stale only if ALL activity signals are older than cutoff
                     signals = [project / m for m in project_markers] + [d / "bin"]
                     latest = _latest_mtime(signals)
-                    if 0 < latest < cutoff:
+                    if 0 < latest < cutoff and not _project_active(project, cutoff):
                         s = dir_size(d)
                         total_size += s
                         count += 1
@@ -425,26 +484,31 @@ def _find_stale_venvs(stale_days: int) -> dict:
         except (OSError, PermissionError):
             continue
 
-    return {"name": f"Stale venvs (>{stale_days}d)", "size": total_size, "count": count, "paths": paths, "action": "delete"}
+    return {"name": f"Stale venvs (>{stale_days}d)", "size": total_size, "count": count, "paths": paths, "action": "delete", "stale_cutoff": cutoff}
 
 
 def _find_pycache() -> dict:
     total_size = 0
     count = 0
     paths = []
-    home = Path.home()
 
-    search_dirs = [
-        home / "Projects", home / "Documents", home / "Developer",
-        home / "dev", home / "code",
-    ]
+    search_dirs = _search_bases("Projects", "Documents", "Developer", "dev", "code")
 
     for base in search_dirs:
         if not base.exists():
             continue
         try:
-            for d in base.rglob("__pycache__"):
-                if d.is_dir():
+            for root, dirs, _files in os.walk(base):
+                # Not inside a venv: stale ones are a category of their own (the
+                # same bytes would count twice), live ones need their bytecode.
+                dirs[:] = [d for d in dirs if d not in (".git", "node_modules")
+                           and not os.path.exists(os.path.join(root, d, "pyvenv.cfg"))]
+                prune_dataless(root, dirs)
+                if "__pycache__" in dirs:
+                    dirs.remove("__pycache__")
+                    d = Path(root) / "__pycache__"
+                    if d.is_symlink():
+                        continue
                     s = dir_size(d)
                     total_size += s
                     count += 1
@@ -460,6 +524,8 @@ def _find_pycache() -> dict:
 def _check_homebrew():
     out, _, rc = run_cmd(["brew", "--cache"], timeout=10)
     if rc != 0:
+        return None
+    if not out.strip():
         return None
     cache_path = Path(out.strip())
     if cache_path.exists():
@@ -503,8 +569,10 @@ def _check_docker() -> list[dict]:
             if len(parts) >= 3:
                 reclaimable[parts[0].strip()] = _parse_docker_size(parts[2])
 
-    # Stopped containers
-    out, _, rc = run_cmd(["docker", "ps", "-a", "--filter", "status=exited", "--format", "{{.ID}}"], timeout=10)
+    # Stopped containers: every state `container prune` removes, or the preview
+    # would hide the never-started ("created") ones it deletes too.
+    out, _, rc = run_cmd(["docker", "ps", "-a", "--filter", "status=exited", "--filter", "status=created",
+                          "--filter", "status=dead", "--format", "{{.ID}}"], timeout=10)
     if rc == 0 and out.strip():
         count = len(out.strip().splitlines())
         if count > 0:
@@ -557,17 +625,18 @@ def _find_ds_store() -> dict:
     total_size = 0
     count = 0
     paths = []
-    home = Path.home()
 
-    search_dirs = [home / "Desktop", home / "Documents", home / "Downloads", home / "Projects", home / "Developer"]
+    search_dirs = _search_bases("Desktop", "Documents", "Downloads", "Projects", "Developer")
 
     for base in search_dirs:
         if not base.exists():
             continue
         try:
-            for f in base.rglob(".DS_Store"):
-                if f.is_file():
-                    total_size += f.stat().st_size
+            for root, dirs, files in os.walk(base):
+                prune_dataless(root, dirs)
+                f = Path(root) / ".DS_Store"
+                if ".DS_Store" in files and not f.is_symlink():
+                    total_size += disk_bytes(f.lstat())
                     count += 1
                     paths.append(str(f))
                 if count >= 500:
@@ -599,12 +668,12 @@ def _check_simulators():
 
 
 def _check_go_cache():
-    out, _, rc = run_cmd(["go", "env", "GOPATH"], timeout=5)
-    if rc != 0:
+    # GOMODCACHE is exactly what `go clean -modcache` removes: the downloads
+    # AND the extracted modules (GOPATH/pkg/mod/cache alone is the smaller half).
+    out, _, rc = run_cmd(["go", "env", "GOMODCACHE"], timeout=5)
+    if rc != 0 or not out.strip():
         return None
-    # GOPATH may hold multiple paths -- the module cache lives in the first one
-    gopath = Path(out.strip().split(os.pathsep)[0])
-    cache = gopath / "pkg/mod/cache"
+    cache = Path(out.strip())
     if cache.exists():
         s = dir_size(cache)
         if s > 0:
