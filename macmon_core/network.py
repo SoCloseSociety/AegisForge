@@ -30,7 +30,7 @@ def run_network(
         for conn in psutil.net_connections(kind="inet"):
             if not conn.pid and not (IS_LINUX and conn.status == "LISTEN"):
                 continue
-            status = conn.status
+            status = "UDP" if conn.status == "NONE" else conn.status      # a datagram socket has no state
             if listening and status != "LISTEN":
                 continue
             if established and status != "ESTABLISHED":

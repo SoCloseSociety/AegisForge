@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import typer
+from rich.markup import escape
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
@@ -55,6 +56,19 @@ def _walk_dev(base) -> int | None:
         return os.stat(base).st_dev if IS_LINUX else None
     except OSError:
         return None
+
+
+def _other_volumes(base: Path) -> list[dict]:
+    """Fixed volumes mounted below ``base`` (Linux): a walk stops at their door,
+    so ``/`` alone would miss /home or /data when they have a disk of their own."""
+    if not IS_LINUX:
+        return []
+    try:
+        from . import linux_vitals
+        return [v for v in linux_vitals.volumes()
+                if not v["tmpfs"] and not v["removable"] and Path(v["mp"]) != base and Path(v["mp"]).is_relative_to(base)]
+    except Exception:
+        return []
 
 
 FILE_CATEGORIES = {
@@ -137,7 +151,6 @@ def _scan_big_files(base: Path, min_bytes: int, file_type: str = None, older: in
     # Bounded min-heap of (size, seq, entry) holding the N largest files
     heap = []
     seq = 0
-    dev = _walk_dev(base)
 
     def keep(folder: str, name: str) -> bool:
         return name not in skip_dirs and not name.startswith(".Spotlight") and os.path.join(folder, name) not in skip_abs
@@ -162,9 +175,10 @@ def _scan_big_files(base: Path, min_bytes: int, file_type: str = None, older: in
         else:
             heapq.heappushpop(heap, item)
 
-    done = _measure([base], set(), None, dev, budget_s, keep=keep, visit=visit, floor=min_bytes)
-    if partial is not None and not done[str(base)][2]:
-        partial.append(str(base))
+    tops = [base] + [Path(v["mp"]) for v in _other_volumes(base)]
+    done = _measure(tops, set(), None, {str(t): _walk_dev(t) for t in tops}, budget_s, keep=keep, visit=visit, floor=min_bytes)
+    if partial is not None:
+        partial.extend(t for t, r in done.items() if not r[2])
 
     big_files = [item[2] for item in heap]
 
@@ -212,50 +226,49 @@ def find_big_files(
         return
 
     if not big_files:
-        console.print(f"[green]No files larger than {format_size(min_bytes)} found![/]")
+        console.print(f"[yellow]Nothing over {format_size(min_bytes)} seen in one minute, the scan is not complete: "
+                      "give a smaller folder.[/]" if cut else
+                      f"[green]No files larger than {format_size(min_bytes)} found![/]")
         return
 
     table = Table(title=f"Large Files (top {len(big_files)})", border_style="cyan")
-    table.add_column("", width=2)
-    table.add_column("Path", width=50)
-    table.add_column("Size", justify="right", width=12)
-    table.add_column("Category", width=12)
-    table.add_column("Last Access", width=14)
-    table.add_column("Modified", width=14)
+    table.add_column("Size", justify="right", no_wrap=True)
+    table.add_column("Path", overflow="fold", ratio=1)      # whole: a cut path cannot be opened
+    table.add_column("Category", no_wrap=True)
+    table.add_column("Modified", no_wrap=True)
 
     total = 0
     for f in big_files:
-        atime = format_date(f["atime"])
         mtime = format_date(f["mtime"])
-        # Truncate path for display
         display_path = f["path"]
         home_str = str(Path.home())
         if display_path.startswith(home_str):
             display_path = "~" + display_path[len(home_str):]
-        if len(display_path) > 50:
-            display_path = "..." + display_path[-47:]
-
-        table.add_row(f["emoji"], display_path, format_size(f["size"]), f["category"], atime, mtime)
+        table.add_row(format_size(f["size"]), escape(display_path), f["category"], mtime)
         total += f["size"]
 
-    table.add_row("", "[bold]TOTAL[/]", f"[bold]{format_size(total)}[/]", "", "", "")
+    table.add_row(f"[bold]{format_size(total)}[/]", "[bold]TOTAL[/]", "", "")
     console.print(table)
     if cut:
         console.print("[dim]Stopped after a minute, larger files may be missing: give a smaller folder.[/]")
 
 
-def _measure(tops: list[Path], skip_paths: set[str], seen_links: set | None, dev: int | None, budget_s: float,
+def _measure(tops: list[Path], skip_paths: set[str], seen_links: set | None, dev, budget_s: float,
              keep=None, visit=None, floor: int = 0) -> dict:
     """{top: [size, files, complete]}: every folder of ``tops`` walked by a pool
     of threads sharing one queue, so one huge folder does not leave the others
     waiting. After ``budget_s`` seconds the walk stops and what is not finished
     is marked incomplete: a figure that is a minimum, never a wait without end.
+    ``complete`` is None for a folder this user may not open.
 
     ``keep(folder, name)`` chooses the sub-folders, ``visit(path, st)`` sees the
     files of at least ``floor`` apparent bytes, one at a time. ``seen_links``
-    None counts every name of a hardlinked file."""
+    None counts every name of a hardlinked file. ``dev`` is the volume to stay
+    on, or {top: volume}."""
     out = {str(t): [0, 0, True] for t in tops}
-    todo: queue.LifoQueue = queue.LifoQueue()
+    # looking for big files: near folders first, they sit there far more often than
+    # deep inside a source tree, so a scan cut short has already seen the likely places
+    todo: queue.Queue = queue.LifoQueue() if visit is None else queue.Queue()
     lock, end = threading.Lock(), time.monotonic() + budget_s
     for t in tops:
         todo.put((str(t), str(t)))
@@ -267,7 +280,8 @@ def _measure(tops: list[Path], skip_paths: set[str], seen_links: set | None, dev
             for e in it:
                 (subs if e.is_dir(follow_symlinks=False) else names).append(e)
         dirs = _same_volume(folder, [e.name for e in subs if e.path not in skip_paths
-                                      and (keep is None or keep(folder, e.name))], dev)
+                                      and (keep is None or keep(folder, e.name))],
+                             dev.get(top) if isinstance(dev, dict) else dev)
         prune_dataless(folder, dirs)
         prune_junctions(folder, dirs)
         for d in dirs:
@@ -303,6 +317,9 @@ def _measure(tops: list[Path], skip_paths: set[str], seen_links: set | None, dev
                     out[item[0]][2] = False
                 else:
                     one(*item)
+            except PermissionError:
+                if item[0] == item[1]:
+                    out[item[0]][2] = None      # closed from the top: unknown, not empty
             except OSError:
                 pass
             finally:
@@ -366,7 +383,7 @@ def _disk_entries(base: Path, budget_s: float = 60.0) -> list[dict]:
     for d, mtime in folders:
         size, count, complete = measured[str(d)]
         entries.append({"path": str(d), "name": d.name, "size": size, "count": count, "mtime": mtime,
-                        **({} if complete else {"partial": True})})
+                        **({} if complete else {"denied": True} if complete is None else {"partial": True})})
     entries.sort(key=lambda x: x["size"], reverse=True)
     return entries
 
@@ -400,7 +417,7 @@ def analyze_disk(path: str = "~", json_out: bool = False):
         size_color = "red" if e["size"] > 1024**3 else "yellow" if e["size"] > 500 * 1024**2 else "white"
         table.add_row(
             e["name"][:30],
-            f"[{size_color}]{'> ' if e.get('partial') else ''}{format_size(e['size'])}[/]",
+            f"[{size_color}]{'> ' if e.get('partial') else ''}{'no access' if e.get('denied') else format_size(e['size'])}[/]",
             f"{pct:.1f}%",
             str(e["count"]),
             mtime,
@@ -408,6 +425,9 @@ def analyze_disk(path: str = "~", json_out: bool = False):
 
     table.add_row("[bold]TOTAL[/]", f"[bold]{format_size(total)}[/]", "100%", "", "")
     console.print(table)
+    for v in _other_volumes(base):
+        console.print(f"[dim]Not counted here, a volume of its own: {v['label']}, "
+                      f"{format_size(v['total'] - v['free'])} used -- `aegis disk {v['mp']}`[/]")
     if any(e.get("partial") for e in entries):
         console.print("[dim]'>' = at least: the folder was too big to measure in a minute. "
                       "`aegis disk <that folder>` goes further.[/]")

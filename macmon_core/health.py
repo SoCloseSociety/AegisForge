@@ -21,6 +21,15 @@ from .utils import (
 )
 
 
+def _alert_lines() -> dict:
+    """The sentinel's thresholds, fitted to this machine, so `health` and the alerts agree."""
+    try:
+        from . import sentinel
+        return sentinel._conf()
+    except Exception:
+        return {}
+
+
 def run_health(fix: bool = False, report: bool = False, json_out: bool = False):
     if json_out:
         # Machine-readable mode: print ONLY the JSON, no rich output
@@ -120,7 +129,7 @@ def _run_all_checks() -> list[dict]:
     if IS_LINUX:      # every volume once, by name, with its inodes
         try:
             from . import linux_vitals
-            checks[-1:] = linux_vitals.health_rows(linux_vitals.volumes()) or checks[-1:]
+            checks[-1:] = linux_vitals.health_rows(linux_vitals.volumes(), _alert_lines()) or checks[-1:]
         except Exception:
             pass
 

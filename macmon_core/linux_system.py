@@ -407,6 +407,10 @@ def hwmon_temps(h: Host) -> list[dict]:
             label = (h.read(f"{d}/temp{n}_label") or "").strip() or f"temp{n}"
             crit_raw = (h.read(f"{d}/temp{n}_crit") or "").strip()
             crit = int(crit_raw) / 1000 if crit_raw.lstrip("-").isdigit() else None
+            # a motherboard header with nothing plugged in still answers: 0, -128, 127, or
+            # whatever the floating AUXTIN pin picks up. None of these is a temperature.
+            if not 0 < int(raw) < 125000 or label.startswith("AUXTIN"):
+                continue
             out.append({"chip": chip, "label": label, "c": int(raw) / 1000,
                         "crit": crit if crit and 40 <= crit <= 150 else None})
     return out

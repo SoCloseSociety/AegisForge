@@ -519,7 +519,7 @@ class TestReadEndpoints:
         monkeypatch.setattr(disk, "_disk_entries", lambda base: [
             {"path": str(base / "a"), "name": "a", "size": 3000, "count": 2, "mtime": 1.0},
             {"path": str(base / "b"), "name": "b", "size": 1000, "count": 1, "mtime": 1.0}])
-        monkeypatch.setattr(disk, "_scan_big_files", lambda base, mb, ft=None, older=None: [
+        monkeypatch.setattr(disk, "_scan_big_files", lambda base, mb, ft=None, older=None, **k: [
             {"path": str(base / "big.iso"), "size": 5 * 10**9, "atime": 1.0, "mtime": 1.0, "emoji": "", "category": "disk_image"}])
         monkeypatch.setattr(app_menubar, "gather", lambda: {
             "vitals": {"cpu": 7.0}, "findings": [], "alerts": [], "worst": "ok", "age_s": 5, "error": None})

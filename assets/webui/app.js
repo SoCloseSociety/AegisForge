@@ -592,6 +592,7 @@ $("dk-prune").addEventListener("click", async () => {
 });
 views.docker = { enter() { loadDocker(); } };
 
+const cutNote = (d) => d.partial ? h("div", { class: "muted" }, "Stopped after one minute, so this is a minimum. Choose a smaller folder for the exact figure.") : null;
 // ── Disk: usage + big files (+ reveal) ──────────────────────────────────
 function diskIdle() {
   show($("disk-usage"), emptyState("folder", "Analyze a folder", "See which folders take the most space. A big folder can take a minute or two."));
@@ -605,8 +606,9 @@ async function loadDisk() {
     if (d.error) { show(box, errBox(d.error)); return; }
     if (!d.entries.length) { show(box, emptyState("folder", "Empty folder", d.path)); return; }
     const top = Math.max(...d.entries.map((e) => e.size), 1);
-    show(box, h("div", { class: "muted", style: { marginBottom: "6px" } }, `${d.path} -- ${d.total_label} in ${d.entries.length} top-level entries`),
-      d.entries.map((e) => h("div", { class: "use-row" }, h("span", { class: "nm", title: e.path }, e.name), h("div", { class: "bar " + (e.size > 20 * 1024 ** 3 ? "tone-ember" : e.size > 5 * 1024 ** 3 ? "tone-amber" : "") }, h("i", { style: { width: (e.size / top * 100) + "%" } })), h("span", { class: "sz" }, e.size_label), h("span", { class: "pc" }, `${e.pct}%`))));
+    show(box, h("div", { class: "muted", style: { marginBottom: "6px" } }, `${d.path} -- ${d.total_label} in ${d.entries.length} top-level entries`), cutNote(d),
+      d.entries.map((e) => h("div", { class: "use-row" }, h("span", { class: "nm", title: e.path }, e.name), h("div", { class: "bar " + (e.size > 20 * 1024 ** 3 ? "tone-ember" : e.size > 5 * 1024 ** 3 ? "tone-amber" : "") }, h("i", { style: { width: (e.size / top * 100) + "%" } })), h("span", { class: "sz" }, e.size_label), h("span", { class: "pc" }, `${e.pct}%`))),
+      (d.elsewhere || []).map((v) => h("div", { class: "muted" }, `On another disk, not counted here: ${v.path}, ${v.used_label} used`)));
   } catch (e) { show(box, errBox("disk: " + e.message, loadDisk)); }
   finally { $("disk-go").disabled = false; }
 }
@@ -616,11 +618,11 @@ async function loadBig() {
   try {
     const d = await get(`/api/bigfiles?path=${encodeURIComponent(p)}&min=${encodeURIComponent($("big-min").value)}`);
     if (d.error) { show(box, h("div", { class: "pad" }, errBox(d.error))); return; }
-    if (!d.files.length) { show(box, h("div", { class: "pad calm" }, ico("check"), "No file that big under " + d.path)); return; }
+    if (!d.files.length) { show(box, h("div", { class: "pad calm" }, ico("check"), d.partial ? "Nothing that big seen in one minute. Choose a smaller folder." : "No file that big under " + d.path)); return; }
     show(box, h("table", { class: "table" }, h("thead", null, h("tr", null, h("th", null, "Path"), h("th", null, "Category"), h("th", null, "Modified"), h("th", { class: "num" }, "Size"), h("th", { class: "actions" }, ""))),
       h("tbody", null, d.files.map((f) => h("tr", null, h("td", { class: "path", title: f.path }, f.path.replace(/^\/Users\/[^/]+/, "~")), h("td", null, h("span", { class: "badge" }, f.category)), h("td", { class: "muted tnum" }, new Date(f.mtime * 1000).toISOString().slice(0, 10)), h("td", { class: "num" }, f.size_label),
         h("td", { class: "actions" }, h("button", { class: "btn btn-xs btn-ghost", type: "button", disabled: !bridge.ready, title: "Show in its folder", onclick: async () => { try { const r = await api("reveal", f.path); if (!r.ok) toast(r.detail, "bad"); } catch (e) { toast(e.message, "bad"); } } }, ico("external"), "Reveal")))))),
-      h("div", { class: "pad muted" }, `${d.files.length} files, ${d.total_label} total. Nothing here deletes from here.`));
+      h("div", { class: "pad muted" }, `${d.files.length} files, ${d.total_label} total. Nothing here deletes from here.`), cutNote(d));
   } catch (e) { show(box, h("div", { class: "pad" }, errBox("bigfiles: " + e.message, loadBig))); }
   finally { $("big-go").disabled = false; }
 }

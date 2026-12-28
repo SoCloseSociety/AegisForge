@@ -3,6 +3,7 @@ docker volumes kept, ollama at work never called idle."""
 import json
 import time
 import types
+from pathlib import Path
 
 import psutil
 import pytest
@@ -258,3 +259,48 @@ def test_privacy_outside_macos_lists_the_desktop_traces_and_spares_known_hosts(t
     assert all(privacy._execute_wipe(t["action"], t) for t in traces)
     assert (tmp_path / ".ssh/known_hosts").read_text() == "x"
     assert not (tmp_path / ".cache/thumbnails").exists() and not (tmp_path / ".local/share/recently-used.xbel").exists()
+
+
+def test_an_empty_temperature_header_is_not_an_overheating_machine(tmp_path):
+    from macmon_core import linux_system
+    base = "/sys/class/hwmon/hwmon1"
+    files = {f"{base}/name": "nct6798\n"}
+    for n, (label, raw) in enumerate((("SYSTIN", 41000), ("AUXTIN0", 127000), ("AUXTIN3", 104000), ("PCH", 0), ("X", -128000)), 1):
+        files |= {f"{base}/temp{n}_label": label, f"{base}/temp{n}_input": str(raw), f"{base}/temp{n}_crit": "100000"}
+    for name, text in files.items():
+        p = tmp_path / name.lstrip("/")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    host = linux_system.Host(root=str(tmp_path), run=lambda a: (1, "", ""), which=lambda n: None)
+    assert [t["label"] for t in linux_system.hwmon_temps(host)] == ["SYSTIN"]
+
+
+def test_bigfiles_goes_through_the_other_volumes_below(tmp_path, monkeypatch):
+    from macmon_core import disk
+    a, b = tmp_path / "root", tmp_path / "elsewhere"
+    for d in (a, b):
+        d.mkdir()
+        (d / "big.iso").write_bytes(b"x" * 20000)
+    monkeypatch.setattr(disk, "_other_volumes", lambda base: [{"mp": str(b)}])
+    cut = []
+    assert {Path(f["path"]).parent for f in disk._scan_big_files(a, 9000, partial=cut)} == {a, b} and cut == []
+
+
+def test_health_and_the_alerts_use_the_same_disk_line(monkeypatch):
+    from macmon_core import health
+    monkeypatch.setattr(sentinel, "_conf", lambda: {"disk_free_gb": 5.0})
+    vol = {"mp": "/", "label": "/", "free": 6e9, "total": 28e9, "used_pct": 78.0, "tmpfs": False, "removable": False, "fs": "ext4", "also": [], "inode_pct": None, "inodes_free": None}
+    from macmon_core import linux_vitals
+    assert linux_vitals.health_rows([vol], health._alert_lines())[0]["status"] == "pass"
+
+
+def test_a_closed_folder_is_unknown_not_empty(tmp_path, monkeypatch):
+    from macmon_core import disk
+    (tmp_path / "closed").mkdir()
+    real = disk.os.scandir
+    def scandir(p):
+        if str(p).endswith("closed"):
+            raise PermissionError(p)
+        return real(p)
+    monkeypatch.setattr(disk.os, "scandir", scandir)
+    assert disk._disk_entries(tmp_path)[0]["denied"] is True

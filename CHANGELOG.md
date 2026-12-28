@@ -20,7 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed -- wrong alarms and missed facts, measured on a busy workstation
 - Ollama: recent versions run models in `llama-server`, which was not recognised, so a model at work was called idle and could be unloaded. A model kept loaded on purpose is left alone, one on a graphics card no longer counts as system memory, and "idle" needs ten quiet minutes.
-- `aegis disk` and `aegis bigfiles` read folders in parallel and answer within a minute, saying so when something was too big to finish; they ran for minutes on a home with millions of files.
+- `aegis disk` and `aegis bigfiles` read folders in parallel and answer within a minute, saying so when something was too big to finish; they ran for minutes on a home with millions of files. `bigfiles /` also looks at the other volumes and at the near folders first; `disk /` names the volumes it did not count; a folder you may not open says "no access" instead of 0. Paths are shown whole.
+- `aegis health`: an empty temperature header on the motherboard (a fixed 127 C) is no longer an overheating machine, and the disk line is the one the alerts use.
+- The last English phrases of the French page are translated.
 - A high load is an alert on Linux only when programs really wait for a processor (PSI), not when background work queues.
 - `aegis health`: a few finished processes, or a machine never cleaned, no longer cost points. A remote-access tool with two processes counts once.
 

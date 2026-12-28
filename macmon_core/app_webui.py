@@ -231,9 +231,11 @@ def disk_dict(path: str = "~") -> dict:
         _DISK_SEM.release()
     total = sum(e["size"] for e in entries)
     for e in entries:
-        e["size_label"] = format_size(e["size"])
+        e["size_label"] = "no access" if e.get("denied") else format_size(e["size"])
         e["pct"] = round(e["size"] / total * 100, 1) if total else 0
-    return {"path": str(base), "entries": entries[:25], "total": total, "total_label": format_size(total)}
+    return {"path": str(base), "entries": entries[:25], "total": total, "total_label": format_size(total),
+            "partial": any(e.get("partial") for e in entries),
+            "elsewhere": [{"path": v["mp"], "used_label": format_size(v["total"] - v["free"])} for v in disk._other_volumes(base)]}
 
 
 def bigfiles_dict(path: str = "~", min_size: str = "50MB") -> dict:
@@ -251,12 +253,13 @@ def bigfiles_dict(path: str = "~", min_size: str = "50MB") -> dict:
                          "Documents / Desktop / Downloads, grant AegisForge Full Disk Access "
                          "(System Settings > Privacy & Security > Full Disk Access).", "files": []}
     try:
-        files = disk._scan_big_files(base, min_bytes)
+        cut: list = []
+        files = disk._scan_big_files(base, min_bytes, partial=cut)
     finally:
         _DISK_SEM.release()
     for f in files:
         f["size_label"] = format_size(f["size"])
-    return {"path": str(base), "min_bytes": min_bytes, "files": files,
+    return {"path": str(base), "min_bytes": min_bytes, "files": files, "partial": bool(cut),
             "total": sum(f["size"] for f in files), "total_label": format_size(sum(f["size"] for f in files))}
 
 
