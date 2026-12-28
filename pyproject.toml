@@ -72,12 +72,14 @@ app = [
 # Flat layout: root-level macmon.py (entry module) + the macmon_core/ package.
 # Hatchling cannot auto-detect this shape, so include both explicitly.
 [tool.hatch.build.targets.wheel]
-include = ["macmon.py", "macmon_core"]
+# assets/: the app page, icons and notification images (macmon_core reads ../assets)
+include = ["macmon.py", "macmon_core", "assets"]
 
 [tool.hatch.build.targets.sdist]
 include = [
     "macmon.py",
     "macmon_core",
+    "assets",
     "README.md",
     "LICENSE",
     "requirements.txt",

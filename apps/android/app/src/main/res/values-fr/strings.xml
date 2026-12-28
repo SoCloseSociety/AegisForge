@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- notification: what can be freed, and one button -->
+    <string name="notif_channel">Place à libérer</string>
+    <string name="notif_channel_desc">Vous prévient quand de vieux fichiers prennent beaucoup de place</string>
+    <string name="notif_junk_title">%1$s à libérer</string>
+    <plurals name="notif_junk_text">
+        <item quantity="one">%1$d vieux fichier. Vous choisissez avant toute suppression.</item>
+        <item quantity="other">%1$d vieux fichiers. Vous choisissez avant toute suppression.</item>
+    </plurals>
+    <string name="notif_junk_action">Choisir</string>
+</resources>

@@ -108,11 +108,22 @@ const bridge = { ready: false, checked: false };
 function setBridge(on, why) {
   bridge.ready = on; bridge.checked = true;
   const b = $("bridge"); b.className = "bridge " + (on ? "is-on" : "is-off");
-  show(b, h("i"), h("span", null, on ? "bridge: native window" : `bridge: ${why || "read-only tab"}`));
+  show(b, h("i"), h("span", null, on ? "Actions available" : why || "Read-only"));
   document.body.classList.toggle("is-readonly", !on);
   document.querySelectorAll("[data-needs-bridge]").forEach((el) => { el.disabled = !on; el.title = on ? "" : "Actions need the native AegisForge window (this tab is read-only)."; });
 }
+// A host window without js_api (Sentinel OS) may enable local_actions.py: the page then
+// carries a per-launch token, and an action is a same-origin POST that echoes it.
+const ACT = document.querySelector('meta[name="aegis-actions"]');
+async function post(name, args) {
+  const r = await fetch("/api/act/" + name, { method: "POST", cache: "no-store", headers: { "content-type": "application/json", "X-Aegis-Actions": ACT.content }, body: JSON.stringify(args.map((a) => a === undefined ? null : a)) });
+  const d = await r.json();
+  if (!r.ok) throw new Error(d.detail || String(r.status));
+  if (d && typeof d === "object" && !("ok" in d)) d.ok = true;
+  return d;
+}
 async function api(name, ...args) {
+  if (ACT && !(window.pywebview && window.pywebview.api)) return post(name, args);
   if (!window.pywebview || !window.pywebview.api) throw new Error("native bridge unavailable: this is a read-only tab. Open AegisForge.app for actions.");
   const fn = window.pywebview.api[name];
   if (typeof fn !== "function") throw new Error(`bridge has no method ${name}`);
@@ -122,13 +133,13 @@ async function api(name, ...args) {
   return r;
 }
 async function probeBridge() {
-  if (window.pywebview && window.pywebview.api) {
+  if (ACT || (window.pywebview && window.pywebview.api)) {
     try { const r = await api("ping"); if (r && r.ok) { setBridge(true); return; } } catch (e) { /* fall through */ }
   }
   setBridge(false);
 }
 window.addEventListener("pywebviewready", probeBridge);
-setTimeout(() => { if (!bridge.checked) probeBridge(); }, 1800);
+setTimeout(() => { if (!bridge.checked) probeBridge(); }, ACT ? 0 : 1800);
 async function get(path) {
   const r = await fetch(path, { cache: "no-store" });
   if (!r.ok) { let m = `${r.status}`; try { m = (await r.json()).error || m; } catch (e) { /* text */ } throw new Error(m); }
@@ -189,9 +200,10 @@ function infoLine(text) { return h("div", { class: "info" }, ico("info"), h("spa
 const views = {};
 const VIEW_ORDER = ["overview", "processes", "clean", "security", "docker", "disk", "sentinel", "web"];
 let current = "overview";
+document.body.dataset.view = current;
 function go(name) {
-  current = name;
-  document.querySelectorAll(".nav-item").forEach((b) => { const on = b.dataset.view === name; b.classList.toggle("is-active", on); if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
+  current = name; document.body.dataset.view = name;
+  document.querySelectorAll(".nav-item").forEach((b) => { if (b.dataset.view === name) b.hidden = false; const on = b.dataset.view === name; b.classList.toggle("is-active", on); if (on) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
   document.querySelectorAll(".view").forEach((v) => v.classList.toggle("is-active", v.dataset.view === name));
   document.querySelector(".content").scrollTop = 0;   // never scrollIntoView: it drags the whole grid
   if (views[name] && views[name].enter) views[name].enter();
@@ -217,13 +229,14 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ── vitals + sparklines (top bar + overview) ────────────────────────────
-const VITALS = { cpu: ["CPU", "%", 100, 1], ram: ["RAM", "%", 100, 1], swap_gb: ["Swap", "GB", 32, 1], load1: ["Load", "", 16, 2], disk_free_gb: ["Disk free", "GB", 512, 0] };
+const CORES = navigator.hardwareConcurrency || 8;
+const VITALS = { cpu: ["CPU", "%", 100, 1], ram: ["RAM", "%", 100, 1], swap_gb: ["Swap", "GB", 32, 1], load1: ["Load", "", 2 * CORES, 1], disk_free_gb: ["Disk free", "GB", 512, 0] };
 function tone(id, v) {
   v = Number(v) || 0;
   if (id === "swap_gb") return v > 16 ? "bad" : v > 8 ? "ember" : v > 4 ? "amber" : "";
   if (id === "ram") return v > 92 ? "bad" : v > 85 ? "ember" : v > 72 ? "amber" : "";
   if (id === "cpu") return v > 90 ? "ember" : v > 70 ? "amber" : "";
-  if (id === "load1") return v > 16 ? "ember" : v > 10 ? "amber" : "";
+  if (id === "load1") return v > 2 * CORES ? "ember" : v > CORES ? "amber" : "";
   if (id === "disk_free_gb") return v < 5 ? "bad" : v < 15 ? "amber" : "";
   return "";
 }
@@ -265,6 +278,32 @@ function renderVitals(vitals) {
   }
 }
 function findingNode(f) { return h("div", { class: "finding sev-" + f.severity }, h("span", { class: "lvl" }, f.severity), h("span", { class: "tx" }, f.text)); }
+// An alert in plain words; the engine's own line stays one click away.
+const ALERT_SAY = [
+  [/^swap/, "swap", "Memory is overflowing onto the disk", "Restart the heaviest apps to get it back."],
+  [/^ram/, "cpu", "Memory is almost full", "Close what you no longer use."],
+  [/^load/, "pulse", "The machine is overloaded", "See which process is using it."],
+  [/^proc/, "cpu", "A process is running flat out", "See which one in Processes."],
+  [/^swarm/, "alert", "A program keeps opening copies of itself", "Stop the one that starts them if you did not mean it."],
+  [/^leaks|^auto_reap/, "trash", "Forgotten processes are still running", "Nothing was stopped without your say."],
+  [/^disk|^inode/, "disk", "The disk is almost full", "Free some space with Clean."],
+  [/^net/, "globe", "The network is saturated", "A transfer is taking the whole line."],
+  [/^ollama/, "box", "An idle AI model is holding memory", "It can be unloaded, it reloads on demand."],
+  [/^vm/, "box", "A virtual machine is holding memory", "Stop it if you are not using it."],
+  [/^fleet/, "cpu", "Many AI sessions are open", "Close the ones you have finished with."],
+  [/^guard_would/, "shield", "The guard would slow a process down", "Trial run: nothing was changed."],
+  [/^guard/, "shield", "The guard acted on a runaway process", "It is reversible."],
+  [/^security/, "shield", "The security check found something", "Open Security for the details."],
+  [/^auto/, "zap", "Memory was freed automatically", "You turned this on in Sentinel."],
+];
+function alertNode(line) {
+  const m = /^(\S+ \S+)\s+([\w:.-]+?): (.*)$/s.exec(String(line)), key = m ? m[2] : "", s = ALERT_SAY.find((r) => r[0].test(key));
+  const at = m ? new Date(m[1].replace(" ", "T")).getTime() : NaN;
+  return h("div", { class: "alert" }, h("span", { class: "alert-ico" }, ico(s && s[1] !== "swap" ? s[1] : "alert")),
+    h("div", { class: "alert-body" }, h("b", null, s ? s[2] : "Alert"), s ? h("span", { class: "muted" }, s[3]) : null,
+      h("details", { class: "more" }, h("summary", null, "Show more"), h("div", { class: "alert-raw" }, m ? m[3] : String(line)))),
+    Number.isNaN(at) ? null : h("time", { class: "muted" }, fmtAge(Math.max(0, Math.round((Date.now() - at) / 1000))) + " ago"));
+}
 async function tick() {
   let d;
   try { d = await get("/api/status"); }
@@ -276,16 +315,18 @@ async function tick() {
   }
   const age = $("age"); age.lastElementChild.textContent = d.age_label || ""; age.classList.toggle("is-stale", !!d.stale);
   document.body.classList.toggle("is-stale", !!d.stale);
-  const worst = $("worst"); worst.className = "worst sev-" + (d.worst || "ok");
-  show(worst, h("i"), h("span", null, d.worst === "ok" ? "all clear" : `worst: ${d.worst}`));
-  renderVitals(d.vitals || {});
+  mc.vitals = d.vitals || {}; mc.worst = d.worst || "ok"; mc.findings = d.findings || [];
+  const sev = overallSeverity(), worst = $("worst"); worst.className = "worst sev-" + sev;
+  show(worst, h("i"), h("span", null, ({ ok: "All good", info: "All good", low: "All good", medium: "To watch", high: "Needs attention", critical: "Act now" })[sev] || "To watch"));
+  renderVitals(mc.vitals); paintMachine();
+  if (mc.findings.length && !tick.opened) { tick.opened = true; $("ov-more").open = true; }
   const F = clear($("findings"));
   if (d.error) F.appendChild(h("div", { class: "finding sev-medium" }, h("span", { class: "lvl" }, "engine"), h("span", { class: "tx" }, String(d.error))));
-  if (!d.findings || !d.findings.length) F.appendChild(h("div", { class: "calm" }, ico("check"), "All clear -- forge cold."));
+  if (!d.findings || !d.findings.length) F.appendChild(h("div", { class: "calm" }, ico("check"), "Nothing is drifting."));
   else for (const f of [...d.findings].sort((a, b) => (SEV_RANK[b.severity] || 0) - (SEV_RANK[a.severity] || 0))) F.appendChild(findingNode(f));
   const A = clear($("alerts"));
   if (!d.alerts || !d.alerts.length) A.appendChild(emptyState("inbox", "No recent alerts", "The sentinel writes here when a detector fires."));
-  else for (const x of d.alerts) A.appendChild(h("div", { class: "alert-line" }, x));
+  else for (const x of d.alerts) A.appendChild(alertNode(x));
 }
 async function pullHistory() { try { history = (await get("/api/history?n=60")).rows || []; $("forge-note").textContent = history.length ? `${history.length} samples` : ""; } catch (e) { /* keep old */ } }
 function ring(score) {
@@ -301,6 +342,7 @@ async function loadHealth(force) {
   show(box, h("div", { class: "ring skel-ring", "aria-hidden": "true" }), skeleton(5, "grow"));
   try {
     const d = await get("/api/health"); box.dataset.at = String(Date.now());
+    mc.health = d; paintMachine();
     const checks = [...(d.checks || [])].sort((a, b) => ({ fail: 0, warn: 1, pass: 2 }[a.status] ?? 3) - ({ fail: 0, warn: 1, pass: 2 }[b.status] ?? 3));
     show(box, ring(d.score), h("div", { class: "checks" }, checks.slice(0, 9).map((c) => h("div", { class: "check" }, h("span", { class: "st st-" + c.status }, c.status), h("span", { class: "nm" }, c.name), h("span", { class: "dt", title: c.detail }, c.detail))),
       checks.length > 9 ? h("div", { class: "muted", style: { fontSize: "11px" } }, `+${checks.length - 9} more (aegis health)`) : null));
@@ -332,7 +374,7 @@ function renderProcs() {
       h("td", { class: "num" }, p.ram_label), h("td", null, catBadge(p.category)),
       h("td", { class: stopped ? "warm" : "" }, p.status, p.age_s != null ? h("span", { class: "muted" }, ` · ${fmtAge(p.age_s)}`) : null), acts));
   }
-  $("ps-note").textContent = `${rows.length} shown of ${ps.rows.length} listed (${ps.total || ps.rows.length} matched the dev filter). Sorted by ${ps.sort}. Auto-refresh 15s.`;
+  $("ps-note").textContent = `${rows.length} of ${ps.rows.length} shown`;
 }
 async function loadProcs() {
   if (ps.busy) return; ps.busy = true;
@@ -387,10 +429,10 @@ function renderClean() {
   const s = clean.state;
   if (s === "idle" || s === "error") {
     stepper($("clean-stepper"), 0);
-    st.appendChild(h("div", { class: "stage-hero" }, h("h3", null, "Scan for junk"), h("p", null, "Old logs, crash reports, stale temp files, browser caches (cache + crash reports only -- never cookies, history or logins), app caches and the biggest user caches. The scan touches nothing."),
+    st.appendChild(h("div", { class: "stage-hero" }, h("h3", null, "Scan for junk"), h("p", null, "Old logs, crash reports, temporary files and caches. Never your cookies, history or passwords. Looking changes nothing."),
       clean.error ? errBox(clean.error) : null,
       h("button", { class: "btn btn-primary", type: "button", disabled: !bridge.ready, onclick: cleanScan }, ico("search"), "Scan")));
-    if (!bridge.ready) st.appendChild(roBanner("Read-only tab: the clean funnel runs inside the native AegisForge window."));
+    if (!bridge.ready) st.appendChild(roBanner("This read-only tab cannot clean. In a terminal: aegis clean"));
   } else if (s === "scanning") {
     stepper($("clean-stepper"), 0);
     st.appendChild(working("scanning system junk, browser, app and user caches..."));
@@ -438,15 +480,21 @@ async function cleanConfirm() {
 views.clean = { enter() { renderClean(); } };
 
 // ── Security: scan -> scored findings; quarantine funnel ────────────────
-// Long detail (ports, paths, pids) stays folded: a failing check shows its first 3 lines, a
-// passing one shows none until asked; the rest sits behind a native <details> "show more".
+// One line per check, in plain words. Ports, paths, pids and commands sit behind a native
+// <details>; the checks that pass are folded together: only what needs a look is on screen.
 function secItems(f) {
   const items = (f.items || []).slice(0, 40).map(String);
-  if (!items.length) return null;
-  const head = f.status === "fail" || f.status === "warn" ? items.slice(0, 3) : [];
-  const rest = items.slice(head.length);
-  return h("div", null, head.length ? h("ul", null, head.map((x) => h("li", null, x))) : null,
-    rest.length ? h("details", { class: "more" }, h("summary", null, `show ${rest.length} more`), h("ul", null, rest.map((x) => h("li", null, x)))) : null);
+  const cmd = /^(sudo|aegis|systemctl|brew|apt) /.test(f.fix_hint || "") ? f.fix_hint : "";
+  if (!items.length && !cmd) return null;
+  return h("details", { class: "more" }, h("summary", null, "Show technical detail"), h("ul", { class: "raw" }, (cmd ? [cmd] : []).concat(items).map((x) => h("li", null, x))));
+}
+const SEC_SAY = { fail2ban: "Turn on fail2ban: it blocks repeated password guesses" };
+function secNode(f) {
+  const act = f.status === "fail" || f.status === "warn", cmd = /^(sudo|aegis|systemctl|brew|apt) /.test(f.fix_hint || "");
+  const hint = act ? SEC_SAY[f.name] || (cmd ? "" : f.fix_hint) : "";
+  return h("div", { class: "sec-item st-" + f.status },
+    h("div", { class: "row" }, h("span", { class: "badge badge-" + ({ pass: "ok", warn: "warn", fail: "fail" }[f.status] || "") }, f.status === "unknown" ? "n/a" : f.status), h("span", { class: "nm" }, f.name), h("span", { class: "dt" }, f.detail)),
+    hint ? h("div", { class: "hint" }, hint) : null, secItems(f));
 }
 const sec = { busy: false };
 async function secScan() {
@@ -459,12 +507,11 @@ async function secScan() {
     const items = [...(d.findings || [])].sort((a, b) => (order[a.status] ?? 4) - (order[b.status] ?? 4));
     const fails = items.filter((f) => f.status === "fail").length, warns = items.filter((f) => f.status === "warn").length;
     const unknown = items.filter((f) => f.status === "unknown").length;
+    const look = items.filter((f) => f.status !== "pass"), fine = items.filter((f) => f.status === "pass");
     show($("sec-result"), h("div", { class: "card" },
-      h("div", { class: "score-row" }, ring(d.score), h("div", null, h("div", { class: "big" }, `${d.score}`, h("small", null, "/100 security score")), h("div", { class: "muted" }, `${fails} fail · ${warns} warn · ${items.length - fails - warns - unknown} pass` + (unknown ? ` · ${unknown} need root (N/A)` : "") + (d.coverage ? ` · checked ${d.coverage}` : "")))),
-      h("div", { class: "sec-list" }, items.map((f) => h("div", { class: "sec-item st-" + f.status },
-        h("div", { class: "row" }, h("span", { class: "badge badge-" + ({ pass: "ok", warn: "warn", fail: "fail" }[f.status] || "") }, f.status === "unknown" ? "n/a" : f.status), h("span", { class: "nm" }, f.name), h("span", { class: "dt" }, f.detail)),
-        (f.status === "fail" || f.status === "warn") && f.fix_hint ? h("div", { class: "hint" }, f.fix_hint) : null,
-        secItems(f))))));
+      h("div", { class: "score-row" }, ring(d.score), h("div", null, h("div", { class: "score-say" }, fails ? "Several points need fixing." : warns ? "A few points deserve a look." : "Everything checked is fine."), h("div", { class: "muted" }, `${fails} fail · ${warns} warn · ${items.length - fails - warns - unknown} pass` + (unknown ? ` · ${unknown} need root (N/A)` : "")))),
+      h("div", { class: "sec-list" }, look.map(secNode)),
+      fine.length ? h("details", { class: "fold" }, h("summary", null, "What is already fine"), h("div", { class: "sec-list" }, fine.map(secNode))) : null));
     $("sec-note").textContent = `scanned ${new Date().toLocaleTimeString()}`;
   } catch (e) { show($("sec-result"), h("div", { class: "card" }, errBox("scan failed: " + e.message, secScan))); }
   finally { sec.busy = false; $("sec-scan").disabled = false; }
@@ -486,7 +533,8 @@ $("q-go").addEventListener("click", async () => {
   if (!ok) return;
   try { const r = await api("quarantine", g.pid, g.ct != null ? g.ct : null, !!g.guard && acked); $("q-note").textContent = r.detail || ""; toast(r.detail || (r.ok ? "quarantined" : "refused"), r.ok ? "ember" : "bad", 6000); if (r.lines) show($("q-note"), h("span", { class: "notes" }, r.lines.join("\n"))); } catch (e) { toast(e.message, "bad"); }
 });
-views.security = { enter() { /* on demand: the scan is explicit */ } };
+// Read-only, so the first visit runs it: an empty page with a button says nothing.
+views.security = { enter() { if (!$("sec-result").childElementCount) secScan(); } };
 
 // ── Docker: overview, tabs, guarded prune ───────────────────────────────
 const dk = { data: null, tab: "containers", busy: false };
@@ -533,8 +581,8 @@ views.docker = { enter() { loadDocker(); } };
 
 // ── Disk: usage + big files (+ reveal) ──────────────────────────────────
 function diskIdle() {
-  show($("disk-usage"), emptyState("folder", "Analyze a folder", "Sizes every top-level entry of the path (hardlink-aware). A big home folder can take a minute or two -- click Analyze when you want it."));
-  show($("big-files"), emptyState("search", "Find big files", "Scans the same path as Usage (skips Library, node_modules, .git, venvs)."));
+  show($("disk-usage"), emptyState("folder", "Analyze a folder", "See which folders take the most space. A big folder can take a minute or two."));
+  show($("big-files"), emptyState("search", "Find big files", "Looks in the same folder as above."));
 }
 async function loadDisk() {
   const p = $("disk-path").value.trim() || "~", box = $("disk-usage"); $("disk-go").disabled = true;
@@ -558,8 +606,8 @@ async function loadBig() {
     if (!d.files.length) { show(box, h("div", { class: "pad calm" }, ico("check"), "No file that big under " + d.path)); return; }
     show(box, h("table", { class: "table" }, h("thead", null, h("tr", null, h("th", null, "Path"), h("th", null, "Category"), h("th", null, "Modified"), h("th", { class: "num" }, "Size"), h("th", { class: "actions" }, ""))),
       h("tbody", null, d.files.map((f) => h("tr", null, h("td", { class: "path", title: f.path }, f.path.replace(/^\/Users\/[^/]+/, "~")), h("td", null, h("span", { class: "badge" }, f.category)), h("td", { class: "muted tnum" }, new Date(f.mtime * 1000).toISOString().slice(0, 10)), h("td", { class: "num" }, f.size_label),
-        h("td", { class: "actions" }, h("button", { class: "btn btn-xs btn-ghost", type: "button", disabled: !bridge.ready, title: "Reveal in Finder", onclick: async () => { try { const r = await api("reveal", f.path); if (!r.ok) toast(r.detail, "bad"); } catch (e) { toast(e.message, "bad"); } } }, ico("external"), "Reveal")))))),
-      h("div", { class: "pad muted" }, `${d.files.length} files, ${d.total_label} total. Nothing here deletes -- use Clean, or Finder.`));
+        h("td", { class: "actions" }, h("button", { class: "btn btn-xs btn-ghost", type: "button", disabled: !bridge.ready, title: "Show in its folder", onclick: async () => { try { const r = await api("reveal", f.path); if (!r.ok) toast(r.detail, "bad"); } catch (e) { toast(e.message, "bad"); } } }, ico("external"), "Reveal")))))),
+      h("div", { class: "pad muted" }, `${d.files.length} files, ${d.total_label} total. Nothing here deletes from here.`));
   } catch (e) { show(box, h("div", { class: "pad" }, errBox("bigfiles: " + e.message, loadBig))); }
   finally { $("big-go").disabled = false; }
 }
@@ -579,9 +627,10 @@ function renderSentinel() {
   const st = clear($("sn-status"));
   st.appendChild(h("div", { class: "status-line" }, h("span", { class: "lamp " + (d.sampler_active ? "on" : "off"), "aria-hidden": "true" }), h("b", null, d.sampler_active ? "ACTIVE" : "STOPPED"), h("span", { class: "muted" }, d.sampler_active ? "sampling every 60 s" : "paused -- no new samples, no alerts"), h("span", { class: "grow" }),
     d.sampler_active ? h("button", { class: "btn btn-warn btn-sm", type: "button", disabled: !bridge.ready, onclick: () => sentinelToggle("pause") }, ico("pause"), "Pause") : h("button", { class: "btn btn-primary btn-sm", type: "button", disabled: !bridge.ready, onclick: () => sentinelToggle("resume") }, ico("play"), "Resume")));
-  st.appendChild(kvRows([["weekly health agent", d.weekly_active == null ? "macOS only" : d.weekly_active ? "ACTIVE" : "STOPPED"], ["samples on disk", d.samples], ["metrics", d.metrics_path], ["passwordless purge", d.is_mac ? (d.purge_ready ? "configured" : "not configured (aegis sentinel --setup-purge)") : "macOS only"]]));
+  const more = h("div", { class: "fold-body" }); st.appendChild(h("details", { class: "fold" }, h("summary", null, "Show more"), more));
+  more.appendChild(kvRows([["weekly health agent", d.weekly_active == null ? "macOS only" : d.weekly_active ? "ACTIVE" : "STOPPED"], ["samples on disk", d.samples], ["metrics", d.metrics_path], ["passwordless purge", d.is_mac ? (d.purge_ready ? "configured" : "not configured (aegis sentinel --setup-purge)") : "macOS only"]]));
   const g = d.guard || {};
-  if (g.mode) st.appendChild(kvRows([
+  if (g.mode) more.appendChild(kvRows([
     ["guard", ({ act: "ACT -- allow-listed, reversible, rate-limited", "dry-run": "DRY-RUN -- logs what it would do", off: "OFF" }[g.mode] || g.mode)],
     ["guard, last 24 h", `${g.acts_24h || 0} action(s) · ${g.would_24h || 0} dry-run line(s)`],
     ["guard may act on", (g.allow || []).join(", ") || "nothing"],
@@ -592,21 +641,21 @@ function renderSentinel() {
   else {
     $("sn-trend-note").textContent = `slope over ${t.points} pts / ${num(t.span_min, 0)} min`;
     const s = t.swap, r = t.ram, ld = t.load, lk = t.leaks;
-    tr.appendChild(trendRow("SWAP", `${num(s.gb)} GB  ${s.slope >= 0 ? "+" : ""}${num(s.slope, 2)} GB/min`, heading(s.slope, s.eta, s.crit, " GB"), s.slope > 0.05 && s.gb >= 1 ? "medium" : "ok"));
-    tr.appendChild(trendRow("RAM", `${num(r.pct, 0)}%  ${r.slope >= 0 ? "+" : ""}${num(r.slope)}%/min`, heading(r.slope, r.eta, r.crit, "%"), r.slope > 0.3 && r.pct >= 60 ? "medium" : "ok"));
-    tr.appendChild(trendRow("LOAD", `${num(ld.load1)} / ${ld.ncpu} cores (${num(ld.ratio)}x)`, ld.sustained ? `${ld.sustained} sample(s) above ${num(ld.factor, 0)}x` : "nominal", ld.ratio > 1 ? "medium" : "ok"));
+    tr.appendChild(trendRow("Overflow memory", `${num(s.gb)} GB  ${s.slope >= 0 ? "+" : ""}${num(s.slope, 2)} GB/min`, heading(s.slope, s.eta, s.crit, " GB"), s.slope > 0.05 && s.gb >= 1 ? "medium" : "ok"));
+    tr.appendChild(trendRow("Memory", `${num(r.pct, 0)}%  ${r.slope >= 0 ? "+" : ""}${num(r.slope)}%/min`, heading(r.slope, r.eta, r.crit, "%"), r.slope > 0.3 && r.pct >= 60 ? "medium" : "ok"));
+    tr.appendChild(trendRow("Load", `${num(ld.load1)} / ${ld.ncpu} cores (${num(ld.ratio)}x)`, ld.sustained ? `${ld.sustained} sample(s) above ${num(ld.factor, 0)}x` : "nominal", ld.ratio > 1 ? "medium" : "ok"));
     const hl = t.swarm && t.swarm.headless;
-    tr.appendChild(hl ? trendRow("SWARM", `headless x${hl.count} (${hl.growth >= 0 ? "+" : ""}${hl.growth})`, `<- ${t.spawn || "unknown spawner"}`, "low") : trendRow("SWARM", "none", "no runaway family", "ok"));
-    tr.appendChild(trendRow("LEAKS", `${lk.leak || 0} proven / ${lk.p1 || 0} under PID 1`, (d.auto.auto_reap_orphans ? "auto-reap ON (opt-in)" : "auto-reap OFF -- notify-only") + (lk.names && lk.names.length ? "  " + lk.names.join(", ") : ""), lk.leak ? "low" : "ok"));
+    tr.appendChild(hl ? trendRow("Copies", `headless x${hl.count} (${hl.growth >= 0 ? "+" : ""}${hl.growth})`, `<- ${t.spawn || "unknown spawner"}`, "low") : trendRow("Copies", "none", "no runaway family", "ok"));
+    tr.appendChild(trendRow("Forgotten", `${lk.leak || 0} proven / ${lk.p1 || 0} under PID 1`, (d.auto.auto_reap_orphans ? "auto-reap ON (opt-in)" : "auto-reap OFF -- notify-only") + (lk.names && lk.names.length ? "  " + lk.names.join(", ") : ""), lk.leak ? "low" : "ok"));
   }
   show($("sn-detectors"), (d.detectors || []).map((x) => h("div", { class: "det" }, h("span", { class: "nm" }, x.name), h("span", { class: "wh" }, x.what))));
   const au = clear($("sn-auto"));
   for (const [key, on] of Object.entries(d.auto || {})) {
     const label = d.auto_labels[key] || key;
     const sw = h("button", { class: "switch " + (on ? "is-on" : ""), type: "button", role: "switch", "aria-checked": on ? "true" : "false", "aria-label": label, disabled: !bridge.ready, onclick: () => autoToggle(key, !on, sw) });
-    au.appendChild(h("div", { class: "switch-row" }, sw, h("div", { class: "sw-text" }, h("div", { class: "sw-lbl" }, label), h("div", { class: "sw-key" }, key)), h("span", { class: "chip " + (on ? "chip-ember" : "chip-dim") }, on ? "ON" : "OFF")));
+    au.appendChild(h("div", { class: "switch-row" }, sw, h("div", { class: "sw-text" }, h("div", { class: "sw-lbl", title: key }, label)), h("span", { class: "chip " + (on ? "chip-ember" : "chip-dim") }, on ? "ON" : "OFF")));
   }
-  if (!bridge.ready) au.appendChild(roBanner("Read-only tab: toggles work inside the native AegisForge window (or: aegis sentinel --enable-auto / --disable-auto)."));
+  if (!bridge.ready) au.appendChild(roBanner("This read-only tab cannot change settings. In a terminal: aegis sentinel --enable-auto"));
   show($("sn-thresholds"), Object.entries(d.thresholds || {}).map(([k, v]) => h("div", null, h("span", null, k), h("span", null, v == null ? "--" : String(v)))));
   $("sn-conf-path").textContent = d.conf_path ? `${d.conf_path} -- read-only here` : "";
 }
@@ -616,20 +665,20 @@ async function loadSentinel() {
   try { sn.data = await get("/api/sentinel"); renderSentinel(); } catch (e) { show($("sn-status"), errBox("sentinel: " + e.message, loadSentinel)); } finally { sn.busy = false; }
 }
 async function sentinelToggle(verb) {
-  const { ok } = await confirmModal({ title: verb === "pause" ? "Pause the sentinel?" : "Resume the sentinel?", ok: verb === "pause" ? "Pause" : "Resume", danger: verb === "pause", body: [h("p", null, verb === "pause" ? "Unloads the 60s sampler LaunchAgent. No new samples, no trend alerts, no auto-remediation until you resume." : "Reinstalls the 60s sampler LaunchAgent.")] });
+  const { ok } = await confirmModal({ title: verb === "pause" ? "Pause the sentinel?" : "Resume the sentinel?", ok: verb === "pause" ? "Pause" : "Resume", danger: verb === "pause", body: [h("p", null, verb === "pause" ? "No more measurements and no more alerts until you resume." : "It measures again every minute and warns you.")] });
   if (!ok) return;
   try { const r = await api(verb === "pause" ? "sentinel_pause" : "sentinel_resume"); toast(r.detail || "done", r.ok ? (verb === "pause" ? "warn" : "ok") : "bad"); } catch (e) { toast(e.message, "bad"); }
   setTimeout(loadSentinel, 600);
 }
 const AUTO_WARN = {
-  auto_purge: "Level 1, non-destructive: on memory pressure the sentinel runs sudo -n purge (needs the passwordless rule from aegis sentinel --setup-purge; skipped otherwise).",
-  auto_unload_ollama: "Level 1, non-destructive: idle ollama models are unloaded when RAM is critical. They reload on demand.",
-  auto_trim_fleet: "Level 2: when RAM is critical the sentinel CLOSES idle AI sessions (keeps fleet_keep, resumable). Only sessions idle for idle_samples in a row.",
-  auto_reap_orphans: "Level 2: SIGTERMs dev processes under PID 1 whose parent the sentinel WATCHED die, idle 5 min, with no live or listening socket. Never a process with a live parent, never one in service.",
+  auto_purge: "When memory is almost full, inactive memory is given back. Nothing is closed.",
+  auto_unload_ollama: "When memory is almost full, AI models nobody is using are unloaded. They come back on demand.",
+  auto_trim_fleet: "When memory is almost full, idle AI sessions are closed. They can be resumed.",
+  auto_reap_orphans: "Processes left behind by a program that died are asked to close. Never one that is in use.",
 };
 async function autoToggle(key, on, sw) {
   if (on) {
-    const { ok } = await confirmModal({ title: `Enable ${key}?`, ok: "Enable", ack: "I opt in: the sentinel may act on its own under these rules.", body: [h("div", { class: "warn" }, AUTO_WARN[key] || key), infoLine("Writes sentinel.conf. Turn it off any time here or with aegis sentinel --disable-auto.")] });
+    const { ok } = await confirmModal({ title: "Turn this on?", ok: "Turn on", ack: "I agree: AegisForge may do this on its own.", body: [h("div", { class: "warn" }, AUTO_WARN[key] || key), infoLine("You can turn it off here at any time.")] });
     if (!ok) return;
   }
   sw.classList.add("is-busy"); sw.disabled = true;
@@ -684,7 +733,7 @@ function renderChrome(c) {
     wsRow("Password leak check", c.leak_detection ? "On" : "Off", !!c.leak_detection),
     wsRow("Secure DNS", c.doh_off ? "Through the shield" : "Chrome's own setting", null),
     wsRow("Extensions", c.extensions_locked ? `Locked to ${c.extensions_kept} kept` : "Yours, all kept", null)));
-  box.appendChild(h("details", { class: "more" }, h("summary", null, "Voir plus : how it works"), h("ul", null,
+  box.appendChild(h("details", { class: "more" }, h("summary", null, "Show more: how it works"), h("ul", null,
     h("li", { class: "ws-wrap" }, "A warning page stays clickable through (Continue anyway): a false alarm never blocks work. .apk, .deb and .sh files still download."),
     h("li", { class: "ws-wrap" }, "Secure DNS is switched off only while the shield is up, so Chrome cannot go around it."),
     h("li", { class: "ws-wrap" }, h("code", { class: "ws-code" }, "sudo sentinel-webshield extensions lock|unlock")))));
@@ -726,7 +775,7 @@ function renderWeb() {
   if (!off) more.push(d.one_click
     ? h("div", { class: "ws-cta-row" }, h("a", { class: "btn btn-sm btn-ghost", href: WS_LINK + "off" }, "Turn off the shield"), h("span", { class: "muted ws-wrap" }, "Back to the router's DNS; Chrome keeps its protection."))
     : h("div", { class: "muted ws-wrap" }, "Turn off: ", h("code", { class: "ws-code" }, "sudo sentinel-webshield-rollback")));
-  if (more.length) hero.appendChild(h("details", { class: "more ws-reasons" }, h("summary", null, reasons.length && !off ? `Voir plus : why (${reasons.length}), turn off` : "Voir plus : turn off"), more));
+  if (more.length) hero.appendChild(h("details", { class: "more ws-reasons" }, h("summary", null, reasons.length && !off ? `Voir plus : why (${reasons.length}), turn off` : "Show more: turn off"), more));
   if (!off) {
     const pct = t.queries ? Math.round(1000 * (t.blocked || 0) / t.queries) / 10 : 0;
     [["blocked requests", t.blocked || 0, (t.blocked ? "warm" : "")], ["lookups today", t.queries || 0], ["share blocked", `${pct}%`], ["lists on", (d.sources || []).filter((x) => x.enabled).length]]
@@ -741,7 +790,7 @@ function renderWeb() {
     h("div", { class: "ws-meta" }, wsBadge((d.sources || []).find((s) => s.name === x.source)?.kind, x.label), h("span", { class: "muted" }, `${x.count}x · ${wsAgo(x.last)}`),
       wsAllowBtn(x.domain, d.one_click))))));
   const recent = d.recent || [];
-  if (recent.length) tb.appendChild(h("details", { class: "more" }, h("summary", null, `Voir plus : last ${recent.length} blocks`), h("ul", { class: "ws-recent" }, recent.map((r) => h("li", { class: "ws-wrap" }, `${new Date(r.ts * 1000).toLocaleTimeString()}  ${r.domain}  (${r.label}, ${r.qtype})`)))));
+  if (recent.length) tb.appendChild(h("details", { class: "more" }, h("summary", null, `Show more: last ${recent.length} blocked`), h("ul", { class: "ws-recent" }, recent.map((r) => h("li", { class: "ws-wrap" }, `${new Date(r.ts * 1000).toLocaleTimeString()}  ${r.domain}  (${r.label}, ${r.qtype})`)))));
   // lists
   const sl = clear($("ws-sources"));
   if (!(d.sources || []).length) sl.appendChild(h("div", { class: "muted ws-wrap" }, off ? "URLhaus (malware), Phishing Army (phishing) and HaGeZi (threats) load when the shield turns on. Ad lists stay off: they would break ad and pixel work." : "No list read yet."));
@@ -750,7 +799,7 @@ function renderWeb() {
     h("div", { class: "ws-meta" },
       h("span", { class: "badge " + (!s.enabled ? "" : s.status === "ok" ? "badge-ok" : s.status === "rejected" || s.status === "fetch_failed" ? "badge-warn" : "") }, s.enabled ? (s.status || "?") : "off"),
       h("span", { class: "muted" }, s.enabled ? `${(s.entries || 0).toLocaleString()} names · ${wsAgo(s.updated)}` : (s.kind === "ads" ? "off: would break ad / pixel work" : "off")))))));
-  sl.appendChild(h("details", { class: "more" }, h("summary", null, "Voir plus : upstream + switches"), h("ul", null,
+  sl.appendChild(h("details", { class: "more" }, h("summary", null, "Show more: sources"), h("ul", null,
     (d.upstream || ["Quad9 9.9.9.9 (DNS-over-TLS)", "Cloudflare 1.1.1.2 (DNS-over-TLS)"]).map((u) => h("li", { class: "ws-wrap" }, u)),
     h("li", { class: "ws-wrap" }, h("code", { class: "ws-code" }, "sudo sentinel-webshield source <name> on|off")))));
   // allow-list
@@ -760,7 +809,7 @@ function renderWeb() {
   else al.appendChild(h("div", { class: "ws-list" }, users.map((u) => h("div", { class: "ws-item" },
     h("div", { class: "ws-dom ws-wrap" }, u.domain),
     h("div", { class: "ws-meta" }, h("span", { class: "badge badge-sky" }, u.until ? `until ${new Date(u.until * 1000).toLocaleString()}` : "always"), h("span", { class: "muted ws-wrap" }, u.by || ""))))));
-  al.appendChild(h("details", { class: "more" }, h("summary", null, "Voir plus : manage from a terminal"), h("ul", null,
+  al.appendChild(h("details", { class: "more" }, h("summary", null, "Show more: from a terminal"), h("ul", null,
     h("li", null, h("code", { class: "ws-code" }, "sudo sentinel-webshield allow <domain> --for 1h|24h|7j|always")),
     h("li", null, h("code", { class: "ws-code" }, "sudo sentinel-webshield unallow <domain>")),
     h("li", null, h("code", { class: "ws-code" }, "sentinel-webshield check <domain>")),
@@ -776,7 +825,19 @@ async function loadWeb() {
 $("ws-refresh").addEventListener("click", loadWeb);
 views.web = { enter() { loadWeb(); } };
 
+/** Tabs that belong to Sentinel OS appear only where their service exists; keys 1..9 follow. */
+async function optionalTabs() {
+  const on = { web: get("/api/webshield").then((d) => d.installed !== false), devices: get("/api/intrus").then((d) => !!d.available) };
+  await Promise.all(Object.entries(on).map(async ([v, p]) => { let ok = false; try { ok = await p; } catch (e) { /* stays hidden */ } const b = document.querySelector(`.nav-item[data-view="${v}"]`); if (b && (ok || current === v)) b.hidden = false; }));
+  const shown = [...document.querySelectorAll("#nav .nav-item")].filter((b) => !b.hidden);
+  VIEW_ORDER.splice(0, VIEW_ORDER.length, ...shown.map((b) => b.dataset.view));
+  shown.forEach((b, i) => { const k = b.querySelector(".nav-kbd"); if (k) { k.textContent = String(i + 1); k.hidden = i > 8; } });
+}
+$("lang-seg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) i18n.set(b.dataset.lang); });
+
 (async function boot() {
+  if (document.readyState === "loading") await new Promise((r) => document.addEventListener("DOMContentLoaded", r));   // machine.js, i18n.js
+  document.querySelectorAll("#lang-seg button").forEach((b) => b.classList.toggle("is-active", b.dataset.lang === i18n.lang));
   show($("health"), h("div", { class: "ring skel-ring", "aria-hidden": "true" }), skeleton(5, "grow"));
   show($("findings"), skeleton(3)); show($("alerts"), skeleton(3));
   await pullHistory(); await tick();
@@ -784,8 +845,9 @@ views.web = { enter() { loadWeb(); } };
   let start = "overview"; try { start = localStorage.getItem("af.view") || "overview"; } catch (e) { /* private mode */ }
   // aegis-app --view <name> opens the window on a view (#web from a shield notification)
   const want = (location.hash || "").replace(/^#/, "");
-  if (want && VIEW_ORDER.includes(want)) start = want;
+  if (want && views[want]) start = want;
   go(views[start] ? start : "overview");
+  optionalTabs();
   // once the bridge state is known, re-render the views whose buttons depend on it
   const reflow = () => { if (current === "processes") renderProcs(); if (current === "clean") renderClean(); if (current === "docker") renderDocker(); if (current === "sentinel") renderSentinel(); };
   window.addEventListener("pywebviewready", () => setTimeout(reflow, 50));

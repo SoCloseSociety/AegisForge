@@ -37,11 +37,11 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from . import aegis
+from . import aegis, notices
 from .aegis import AEGIS_THEME, BRAND, C, ENGINE, LEVEL_STYLE, TAGLINE
 from .utils import MACMON_DIR, console
 from . import guard as _guard
-from .platform_compat import IS_LINUX, IS_MAC, IS_WINDOWS, OS_NAME, load_average, notify as _os_notify, require_os, root_disk_path
+from .platform_compat import IS_LINUX, IS_MAC, IS_WINDOWS, OS_NAME, load_average, require_os, root_disk_path
 
 REPO_DIR = Path(__file__).resolve().parent.parent
 # venv interpreter path differs on Windows (.venv/Scripts/python.exe)
@@ -256,7 +256,7 @@ def _build_notifier():
         return False
 
 
-def _notify_cmd(cfg, title: str, msg: str, urgency: str) -> bool:
+def _notify_cmd(cfg, title: str, msg: str, urgency: str, page: str = "overview") -> bool:
     """Run the configured notify_cmd (e.g. a desktop's own notification
     helper). True when it ran; any failure falls back to the OS notifier."""
     tpl = cfg.get("notify_cmd") or []
@@ -268,7 +268,8 @@ def _notify_cmd(cfg, title: str, msg: str, urgency: str) -> bool:
     env = dict(os.environ)
     extra = cfg.get("notify_env") or {}
     if isinstance(extra, dict):
-        env.update({str(k): str(v) for k, v in extra.items()})
+        # {page}: the app page that answers this alert, for a desktop with an "open" button
+        env.update({str(k): str(v).replace("{page}", page) for k, v in extra.items()})
     try:
         subprocess.run(argv, capture_output=True, timeout=10, stdin=subprocess.DEVNULL, env=env)
         return True
@@ -277,28 +278,20 @@ def _notify_cmd(cfg, title: str, msg: str, urgency: str) -> bool:
 
 
 def _notify(title: str, msg: str, urgency: str = "normal"):
-    if _notify_cmd(_conf(), title, msg, urgency):
+    """Show an engine alert: notices.py turns it into a plain sentence, in the user's language."""
+    cfg = _conf()
+    n = notices.compose(title, msg, notices.language(cfg), urgency)
+    if _notify_cmd(cfg, n.title, n.body, n.urgency, n.page):
         return
-    # Non-macOS: use the platform notifier (PowerShell toast / notify-send).
-    if not IS_MAC:
-        _os_notify(title, msg)
-        return
-    # macOS: prefer the branded applet (macmon icon); fall back to osascript.
-    if NOTIFIER_APP.exists():
+    # macOS: the applet carries the AegisForge icon and name; osascript is the fallback.
+    if IS_MAC and NOTIFIER_APP.exists():
         try:
-            t = " ".join(title.splitlines())
-            m = " ".join(msg.splitlines())
-            NOTIFY_PAYLOAD.write_text(f"{t}\n{m}")
-            _run(["open", "-a", str(NOTIFIER_APP)], timeout=5, text=False)
-            return
+            NOTIFY_PAYLOAD.write_text(f"{n.title}\n{n.body}", encoding="utf-8")
+            if _run(["open", "-a", str(NOTIFIER_APP)], timeout=5, text=False).returncode == 0:
+                return
         except Exception:
             pass
-    t = title.replace("\\", "\\\\").replace('"', '\\"')
-    m = msg.replace("\\", "\\\\").replace('"', '\\"')
-    try:
-        _run(["osascript", "-e", f'display notification "{m}" with title "{t}"'], timeout=5, text=False)
-    except Exception:
-        pass
+    notices.show(n)
 
 
 def _ping_rtt():
@@ -771,8 +764,7 @@ def run_sample():
          f"A virtual machine{vm_owner} is holding {vmst['gb']:.1f} GB. Stop it if you are not using it.", 7200),
     ]
     for key, cond, title, msg, cd in checks:
-        if cond and now - astate.get(key, 0) >= cd:
-            astate[key] = now
+        if cond and notices.due(astate, key, cd, now):
             _notify(title, msg)
             fired.append((key, msg))
 
@@ -907,11 +899,10 @@ def _write_status(rec: dict, gsum, sec: dict, fired: list, now: int):
 
 
 def _fire_findings(findings, astate: dict, now: int) -> list:
-    """Notify each proactive finding once per cooldown (state in astate)."""
+    """Notify each proactive finding; reminders space out while it lasts (notices.due)."""
     fired = []
     for f in findings:
-        if now - astate.get(f.key, 0) >= f.cooldown:
-            astate[f.key] = now
+        if notices.due(astate, f.key, f.cooldown, now):
             _notify(f"{ALERT_TITLE}: {f.title}", f.msg)
             fired.append((f.key, f.msg))
     return fired

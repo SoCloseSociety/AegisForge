@@ -83,4 +83,14 @@
     <string name="hc_scan">Run Health Check</string>
     <string name="hc_clean">Clean</string>
     <string name="hc_fix">Fix</string>
+
+    <!-- notification: what can be freed, and one button -->
+    <string name="notif_channel">Space to free</string>
+    <string name="notif_channel_desc">Tells you when old files take up a lot of room</string>
+    <string name="notif_junk_title">%1$s can be freed</string>
+    <plurals name="notif_junk_text">
+        <item quantity="one">%1$d old file. You choose before anything is removed.</item>
+        <item quantity="other">%1$d old files. You choose before anything is removed.</item>
+    </plurals>
+    <string name="notif_junk_action">Choose</string>
 </resources>

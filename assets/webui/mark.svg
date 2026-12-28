@@ -1,35 +1,20 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- AegisForge mark (vector source of truth). Floating glyph, NO tile behind it (SentinelOS rule: glyphs float
-     on an all-dark desktop). Same 48-unit shield as sentinel-android's ic_sentinel_mark so the two apps read as
-     one family: Sentinel = shield + watching eye + line; AegisForge = shield + forge ember (hex coal, bolt) + anvil
-     line. Readable from 16px (shield silhouette + one warm dot) to 1024px (facets, bolt, glow).
-     Colors: mint #34E5A0 (family line), ember ramp #FFF1C6 -> #FBBF24 -> #FF7A1A (AegisForge signature). -->
+<!-- AegisForge mark, vector version of assets/brand/emblem.png for small sizes: a chrome shield (the
+     Aegis), an obsidian plate, one ember coal (the Forge). Ember ramp #FFF1C6 / #FBBF24 / #FF7A1A. -->
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 48 48">
   <defs>
-    <radialGradient id="af-ember" cx="50%" cy="42%" r="60%">
+    <radialGradient id="af-ember" cx="50%" cy="50%" r="58%">
       <stop offset="0" stop-color="#FFF1C6"/>
-      <stop offset="0.45" stop-color="#FBBF24"/>
+      <stop offset="0.4" stop-color="#FBBF24"/>
       <stop offset="1" stop-color="#FF7A1A"/>
     </radialGradient>
-    <linearGradient id="af-line" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#5EEAD4"/>
-      <stop offset="1" stop-color="#34E5A0"/>
+    <linearGradient id="af-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#EEF3F8"/>
+      <stop offset="0.5" stop-color="#97A6B2"/>
+      <stop offset="1" stop-color="#5A697D"/>
     </linearGradient>
   </defs>
-  <g transform="translate(24 24)">
-    <!-- shield (the Aegis): heater silhouette, mint light-line -->
-    <path d="M0,-18 L14,-13 V0 C14,8 8,14 0,18 C-8,14 -14,8 -14,0 V-13 Z"
-          fill="none" stroke="url(#af-line)" stroke-width="2.2" stroke-linejoin="round"/>
-    <!-- inner facet: a second, fainter shield line = cut-glass depth -->
-    <path d="M0,-14.2 L10.6,-10.4 V0 C10.6,6.2 6.2,10.8 0,14 C-6.2,10.8 -10.6,6.2 -10.6,0 V-10.4 Z"
-          fill="none" stroke="#34E5A0" stroke-width="0.7" stroke-opacity="0.45" stroke-linejoin="round"/>
-    <!-- ember glow (fake bloom: a larger, transparent coal) -->
-    <polygon points="0,-10.2 8.4,-5.4 8.4,4.2 0,9 -8.4,4.2 -8.4,-5.4" fill="#FF7A1A" fill-opacity="0.22"/>
-    <!-- ember coal (the Forge): pointy-top hexagon, white-hot heart -->
-    <polygon points="0,-8.5 6.5,-4.75 6.5,2.75 0,6.5 -6.5,2.75 -6.5,-4.75" fill="url(#af-ember)"/>
-    <!-- bolt: power / performance, cut into the coal -->
-    <path d="M1.3,-7 L-2.6,-0.9 H0 L-1.2,3.3 L2.6,-2.6 H0 Z" fill="#FFFDF5"/>
-    <!-- anvil / hearth line under the coal (echoes the Sentinel mark's base line) -->
-    <path d="M-6,10.5 H6" fill="none" stroke="#FF7A1A" stroke-width="2.2" stroke-linecap="round"/>
-  </g>
+  <path d="M24 3C29.500 6.600 34.500 7.900 40.500 8.400V23C40.500 33 34 40.500 24 45 14 40.500 7.500 33 7.500 23V8.400C13.500 7.900 18.500 6.600 24 3Z" fill="url(#af-rim)"/>
+  <path d="M24 8.200C28.200 10.700 32 11.900 36.300 12.400V23C36.300 30.700 31.500 36.600 24 40.300 16.500 36.600 11.700 30.700 11.700 23V12.400C16 11.900 19.800 10.700 24 8.200Z" fill="#0B1017" stroke="#FF7A1A" stroke-opacity="0.55" stroke-width="0.8"/>
+  <path d="M24 15.500 31 19.500V27.500L24 31.500 17 27.500V19.500Z" fill="url(#af-ember)"/>
 </svg>

@@ -201,7 +201,10 @@ class TestReadOnly:
         js = (app_webui.WEBUI_DIR / "app.js").read_text()
         for m in re.finditer(r'fetch\(([^)]*)\)', js):
             assert "/api/" in m.group(1) or "path" in m.group(1), m.group(0)
-        assert 'method: "POST"' not in js and "method:'POST'" not in js
+        # the one POST is the opt-in action route (macmon_core/local_actions.py): same whitelist as the
+        # bridge, and only when the server put its token in the page
+        assert js.count('method: "POST"') == 1 and "method:'POST'" not in js
+        assert 'fetch("/api/act/" + name, { method: "POST"' in js and '"X-Aegis-Actions": ACT.content' in js
         for name in ("process_guard", "clean_scan", "clean_execute", "docker_prune_dangling",
                      "sentinel_set_auto", "quarantine", "purge_ram", "reveal"):
             assert f'api("{name}"' in js, name
@@ -475,7 +478,7 @@ class TestPage:
 
     def test_brand_mark_is_the_kit_svg(self):
         svg = (app_webui.WEBUI_DIR / "mark.svg").read_text()
-        assert "#34E5A0" in svg and "#FF7A1A" in svg   # mint shield + ember coal
+        assert "#97A6B2" in svg and "#FF7A1A" in svg   # chrome shield + ember coal
 
 
 # ── the read endpoints (engine mocked; JSON; GET-only; Host-gated) ────────

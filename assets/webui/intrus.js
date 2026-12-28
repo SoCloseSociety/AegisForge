@@ -22,7 +22,7 @@ const DV_STATUS = {
 };
 const DV_LEVEL = { ok: ["Tout est calme", "dv-calm"], info: ["Tout est calme", "dv-calm"], low: ["A regarder", "dv-sky"],
   medium: ["A regarder", "dv-amber"], high: ["Alerte", "dv-ember"], critical: ["Attaque possible", "dv-bad"],
-  unknown: ["Capteur arrete", "dv-dim"] };
+  unknown: ["Capteur arrêté", "dv-dim"] };
 const DV_ACTIONS = [["trust", "Connu"], ["ignore", "Ignorer"], ["block", "Bloquer"]];
 
 // un appareil owner n'est jamais bloque (le moteur refuse) : on ne propose pas ce qui echouerait
@@ -45,27 +45,27 @@ function dvHero(d) {
     h("div", { class: "dv-radar " + tone, "aria-hidden": "true" }, h("i"), h("i"), h("i")),
     h("div", { class: "dv-hero-text" },
       h("div", { class: "dv-word " + tone }, word),
-      h("div", { class: "dv-sum" }, d.summary || (d.available ? "" : "Le demon Intrus ne tourne pas sur ce poste (sos-intrus status).")),
-      d.stale && d.available ? h("div", { class: "dv-stale" }, "releve perime : le demon est-il arrete ?") : null));
+      h("div", { class: "dv-sum" }, d.summary || (d.available ? "" : "Le démon Intrus ne tourne pas sur ce poste (sos-intrus status).")),
+      d.stale && d.available ? h("div", { class: "dv-stale" }, "releve périmé : le démon est-il arrêté ?") : null));
   const tiles = h("div", { class: "dv-tiles" },
     tile("appareils", d.total, "dv-sky"),
     tile("nouveaux", c.new, "dv-amber"),
     tile("suspects", c.suspicious, "dv-bad"),
-    tile("USB bloques", d.usb_blocked, "dv-ember", "24 h"),
-    tile("sources bloquees", d.sources_blocked, "dv-ember", "balayages"));
+    tile("USB bloqués", d.usb_blocked, "dv-ember", "24 h"),
+    tile("sources bloquées", d.sources_blocked, "dv-ember", "balayages"));
   return h("div", { class: "card dv-hero" }, head, tiles,
-    d.learning ? h("div", { class: "info" }, ico("info"), h("span", null, "Apprentissage : ce qui est vu est appris sans alerte jusqu'au " + new Date(d.learning_until * 1000).toLocaleString("fr-FR") + ". Les alertes critiques sonnent quand meme.")) : null);
+    d.learning ? h("div", { class: "info" }, ico("info"), h("span", null, "Apprentissage : ce qui est vu est appris sans alerte jusqu'au " + new Date(d.learning_until * 1000).toLocaleString("fr-FR") + ". Les alertes critiques sonnent quand même.")) : null);
 }
 
 // Les deux protections livrees COUPEES (owner 20/11 : observation d'abord, 24 h d'apprentissage).
 // "Activer" = un lien sentinel-intrus:protect : la fenetre native explique puis attend un CLIC ;
-// couper demande le mot de passe. Cette page ne change rien elle-meme.
+// couper demande le mot de passe. Cette page ne change rien elle-même.
 ICONS.usb = "M6 2v3 M10 2v3 M4.5 5h7v3a3.5 3.5 0 0 1-7 0z M8 11.5V14";
 const DV_PROTECT = [
-  ["usb", "usb", "Protection USB", "Un clavier ou une cle inconnus sont bloques jusqu'a votre accord.",
-    "Au clic, les peripheriques branches a cet instant (clavier, souris, disques, telephones de la ferme) sont reconnus par leur empreinte. Ensuite, tout nouveau peripherique attend votre accord ; si aucun clavier n'est reconnu, le premier branche passe toujours. Couper : sudo sos-intrus protect usb off --apply"],
-  ["scan", "shield", "Blocage des balayages", "Un appareil inconnu qui sonde ce poste est coupe 60 min.",
-    "Douze ports differents en 60 s depuis un appareil qui n'est ni a vous, ni le mesh, ni le hub, ni la box : sa source est jetee 60 min (10 blocages par heure au plus). Couper : sudo sos-intrus protect scan off --apply"],
+  ["usb", "usb", "Protection USB", "Un clavier ou une clé inconnus sont bloqués jusqu'à votre accord.",
+    "Au clic, les périphériques branchés à cet instant (clavier, souris, disques, téléphones de la ferme) sont reconnus par leur empreinte. Ensuite, tout nouveau périphérique attend votre accord ; si aucun clavier n'est reconnu, le premier branche passe toujours. Couper : sudo sos-intrus protect usb off --apply"],
+  ["scan", "shield", "Blocage des balayages", "Un appareil inconnu qui sonde ce poste est coupé 60 min.",
+    "Douze ports différents en 60 s depuis un appareil qui n'est ni à vous, ni le mesh, ni le hub, ni la box : sa source est jetée 60 min (10 blocages par heure au plus). Couper : sudo sos-intrus protect scan off --apply"],
 ];
 
 function dvProtect(d) {
@@ -90,8 +90,8 @@ function dvProtect(d) {
   });
   const anyOff = DV_PROTECT.some(([k]) => !(p[k] || {}).on);
   return h("div", { class: "card dv-protect" },
-    h("div", { class: "card-head" }, h("h2", null, "Protections"), h("span", { class: "card-note" }, anyOff ? "observation seule pour l'instant" : "tout est arme")),
-    learn && anyOff ? h("div", { class: "dv-learn" }, ico("clock"), h("span", null, "Conseil : laissez Intrus apprendre votre reseau jusqu'a " + learn + ", puis activez.")) : null,
+    h("div", { class: "card-head" }, h("h2", null, "Protections"), h("span", { class: "card-note" }, anyOff ? "observation seule pour l'instant" : "tout est armé")),
+    learn && anyOff ? h("div", { class: "dv-learn" }, ico("clock"), h("span", null, "Conseil : laissez Intrus apprendre votre réseau jusqu'à " + learn + ", puis activez.")) : null,
     h("div", { class: "dv-prot-list" }, rows));
 }
 
@@ -104,7 +104,7 @@ function dvRows(list) {
       onclick: () => { if (dv.open.has(x.mac)) dv.open.delete(x.mac); else dv.open.add(x.mac); dvRender(); } }, more ? "Voir moins" : "Voir plus");
     rows.push(h("tr", { class: "dv-row" },
       h("td", null, h("span", { class: "dv-badge " + tone }, label)),
-      h("td", { class: "dv-name" }, h("b", null, x.name), x.private ? h("span", { class: "dv-tag" }, "adresse privee") : null),
+      h("td", { class: "dv-name" }, h("b", null, x.name), x.private ? h("span", { class: "dv-tag" }, "adresse privée") : null),
       h("td", { class: "dv-ip" }, x.ip || "--"),
       h("td", null, x.age_s == null ? "--" : "il y a " + fmtAge(x.age_s)),
       h("td", { class: "actions" }, dvActions(x).map(([a, lab]) => dvLink(x.decide + "&action=" + a, lab, a === "block" ? "btn-danger" : "btn-ghost")), btnMore)));
@@ -112,7 +112,7 @@ function dvRows(list) {
       rows.push(h("tr", { class: "dv-more" }, h("td", { colspan: "5" }, kvRows([
         ["MAC", x.mac], ["Fabricant", x.vendor || "inconnu"], ["Nom annonce", x.hostname || "--"],
         ["Adresses", (x.ips || []).join(", ") || "--"], ["Vu par", (x.sources || []).join(", ") || "--"],
-        ["Premiere vue", x.first_seen ? new Date(x.first_seen * 1000).toLocaleString("fr-FR") : "--"],
+        ["Première vue", x.first_seen ? new Date(x.first_seen * 1000).toLocaleString("fr-FR") : "--"],
         ["Signaux", (x.flags || []).join(", ") || "aucun"]]))));
     }
   }
@@ -126,7 +126,7 @@ function dvRender() {
   show($("dv-protect"), d.available ? dvProtect(d) : null);
   const list = (d.devices || []).filter((x) => dv.tab === "all" || (dv.tab === "known" ? ["known", "trusted", "owner", "ignored"].includes(x.bucket) : x.bucket === dv.tab));
   if (!list.length) {
-    show($("dv-list"), emptyState("radar", dv.tab === "all" ? "Aucun appareil vu pour l'instant" : "Rien dans cette liste", dv.tab === "suspicious" ? "Aucun conflit d'adresse, aucune usurpation." : "Le demon ecoute le reseau en passif ; la liste se remplit d'elle-meme."));
+    show($("dv-list"), emptyState("radar", dv.tab === "all" ? "Aucun appareil vu pour l'instant" : "Rien dans cette liste", dv.tab === "suspicious" ? "Aucun conflit d'adresse, aucune usurpation." : "Le démon écoute le réseau en passif ; la liste se remplit d'elle-même."));
   } else {
     show($("dv-list"), h("table", { class: "table dv-table" },
       h("thead", null, h("tr", null, h("th", null, "Etat"), h("th", null, "Appareil"), h("th", null, "IP"), h("th", null, "Vu"), h("th", { class: "actions" }, "Decider"))),
@@ -137,11 +137,11 @@ function dvRender() {
   show($("dv-alerts"), al.length ? al.slice(0, 12).map((a) => h("div", { class: "finding sev-" + a.level },
     h("span", { class: "lvl" }, a.level),
     h("span", { class: "tx" }, h("b", null, a.title), h("span", { class: "dv-when" }, " -- " + new Date(a.ts * 1000).toLocaleString("fr-FR")), h("br"), a.body),
-    a.decide ? dvLink(a.decide, "Decider", "btn-ghost") : null)) : emptyState("check", "Aucune alerte", "Rien de suspect n'a ete vu."));
+    a.decide ? dvLink(a.decide, "Decider", "btn-ghost") : null)) : emptyState("check", "Aucune alerte", "Rien de suspect n'a été vu."));
   const ib = d.inbound_top || [];
-  show($("dv-inbound"), ib.length ? h("div", { class: "kv" }, ib.map((r) => h("div", null, h("span", null, r.src), h("span", null, r.count + " essai(s) -- ports " + (r.ports || []).join(" "))))) : emptyState("lock", "Porte close", "Aucune tentative entrante journalisee."));
+  show($("dv-inbound"), ib.length ? h("div", { class: "kv" }, ib.map((r) => h("div", null, h("span", null, r.src), h("span", null, r.count + " essai(s) -- ports " + (r.ports || []).join(" "))))) : emptyState("lock", "Porte close", "Aucune tentative entrante journalisée."));
   const comp = d.components || {};
-  show($("dv-sensors"), Object.keys(comp).length ? Object.entries(comp).map(([k, v]) => h("span", { class: "chip " + (v === "on" ? "dv-on" : (v === "failopen" || v === "down") ? "tone-bad" : "") }, h("span", { class: "dot" }), h("b", null, k), " " + v)) : h("span", { class: "muted" }, "aucun capteur rapporte"));
+  show($("dv-sensors"), Object.keys(comp).length ? Object.entries(comp).map(([k, v]) => h("span", { class: "chip " + (v === "on" ? "dv-on" : (v === "failopen" || v === "down") ? "tone-bad" : "") }, h("span", { class: "dot" }), h("b", null, k), " " + v)) : h("span", { class: "muted" }, "aucun capteur rapporté"));
 }
 
 async function dvLoad() {

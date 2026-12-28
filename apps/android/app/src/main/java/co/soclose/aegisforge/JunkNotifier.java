@@ -49,21 +49,30 @@ public final class JunkNotifier {
     private static void notify(Context ctx, long bytes, int count) {
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
         if (nm == null) return;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(CHANNEL) == null) {
-            nm.createNotificationChannel(new NotificationChannel(
-                    CHANNEL, "Smart Cleaning", NotificationManager.IMPORTANCE_DEFAULT));
-        }
+        // creating it again only refreshes the visible name; the user's own settings are kept
+        NotificationChannel ch = new NotificationChannel(CHANNEL,
+                ctx.getString(R.string.notif_channel), NotificationManager.IMPORTANCE_DEFAULT);
+        ch.setDescription(ctx.getString(R.string.notif_channel_desc));
+        nm.createNotificationChannel(ch);
         Intent open = new Intent(ctx, MainActivity.class)
                 .putExtra("open_cleaner", true)
                 .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi = PendingIntent.getActivity(ctx, 0, open,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        String text = ctx.getResources().getQuantityString(R.plurals.notif_junk_text, count, count);
         Notification n = new Notification.Builder(ctx, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notif)
-                .setContentTitle("AegisForge: " + Health.humanBytes(bytes) + " of junk")
-                .setContentText(count + " cleanable items found. Tap to review and clean.")
+                .setColor(0xFFFF7A1A)
+                .setContentTitle(ctx.getString(R.string.notif_junk_title, Health.humanBytes(bytes)))
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setCategory(Notification.CATEGORY_RECOMMENDATION)
+                .setOnlyAlertOnce(true)
                 .setAutoCancel(true)
                 .setContentIntent(pi)
+                .addAction(new Notification.Action.Builder(
+                        android.graphics.drawable.Icon.createWithResource(ctx, R.drawable.ic_notif),
+                        ctx.getString(R.string.notif_junk_action), pi).build())
                 .build();
         nm.notify(NOTIF_ID, n);
     }

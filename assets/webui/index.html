@@ -17,30 +17,33 @@
   <!-- ── sidebar: brand + navigation ─────────────────────────────────── -->
   <aside class="side">
     <div class="brand">
-      <img class="brand-mark" src="/mark.svg" alt="" width="40" height="40">
+      <img class="brand-mark" src="/icon.png" alt="" width="40" height="40">
       <div class="brand-text">
         <div class="brand-name">Aegis<span>Forge</span></div>
-        <div class="brand-tag">fleet health, forged</div>
+        <div class="brand-tag">your machine, watched over</div>
       </div>
     </div>
     <nav class="nav" id="nav" aria-label="Sections">
-      <button class="nav-item is-active" data-view="overview" type="button" aria-current="page"><span class="nav-ico" data-ico="pulse"></span><span class="nav-label">Overview</span><kbd class="nav-kbd">1</kbd></button>
+      <button class="nav-item is-active" data-view="overview" type="button" aria-current="page"><span class="nav-ico" data-ico="pulse"></span><span class="nav-label">Your machine</span><kbd class="nav-kbd">1</kbd></button>
       <button class="nav-item" data-view="processes" type="button"><span class="nav-ico" data-ico="cpu"></span><span class="nav-label">Processes</span><kbd class="nav-kbd">2</kbd></button>
       <button class="nav-item" data-view="clean" type="button"><span class="nav-ico" data-ico="broom"></span><span class="nav-label">Clean</span><kbd class="nav-kbd">3</kbd></button>
       <button class="nav-item" data-view="security" type="button"><span class="nav-ico" data-ico="shield"></span><span class="nav-label">Security</span><kbd class="nav-kbd">4</kbd></button>
       <button class="nav-item" data-view="docker" type="button"><span class="nav-ico" data-ico="box"></span><span class="nav-label">Docker</span><kbd class="nav-kbd">5</kbd></button>
       <button class="nav-item" data-view="disk" type="button"><span class="nav-ico" data-ico="disk"></span><span class="nav-label">Disk</span><kbd class="nav-kbd">6</kbd></button>
-      <button class="nav-item" data-view="sentinel" type="button"><span class="nav-ico" data-ico="mark"></span><span class="nav-label">Sentinel</span><kbd class="nav-kbd">7</kbd></button>
-      <button class="nav-item" data-view="web" type="button"><span class="nav-ico" data-ico="globe"></span><span class="nav-label">Web</span><kbd class="nav-kbd">8</kbd></button>
-      <button class="nav-item" data-view="devices" type="button"><span class="nav-ico" data-ico="radar"></span><span class="nav-label">Appareils</span><kbd class="nav-kbd">9</kbd></button>
+      <button class="nav-item" data-view="sentinel" type="button"><span class="nav-ico" data-ico="mark"></span><span class="nav-label">Watch</span><kbd class="nav-kbd">7</kbd></button>
+      <button class="nav-item" data-view="web" type="button" hidden><span class="nav-ico" data-ico="globe"></span><span class="nav-label">Web</span><kbd class="nav-kbd">8</kbd></button>
+      <button class="nav-item" data-view="devices" type="button" hidden><span class="nav-ico" data-ico="radar"></span><span class="nav-label">Appareils</span><kbd class="nav-kbd">9</kbd></button>
     </nav>
     <div class="side-foot">
-      <div class="bridge" id="bridge"><i></i><span>bridge: connecting</span></div>
-      <div class="engine">engine: aegis sentinel</div>
+      <div class="bridge" id="bridge"><i></i><span>Connecting...</span></div>
       <div class="seg" id="theme-seg" role="group" aria-label="Appearance">
         <button type="button" data-theme="system" class="is-active">Auto</button>
         <button type="button" data-theme="dark">Dark</button>
         <button type="button" data-theme="light">Light</button>
+      </div>
+      <div class="seg" id="lang-seg" role="group" aria-label="Language" translate="no">
+        <button type="button" data-lang="fr">Français</button>
+        <button type="button" data-lang="en">English</button>
       </div>
     </div>
   </aside>
@@ -58,34 +61,46 @@
 
       <!-- Overview -->
       <section class="view is-active" id="view-overview" data-view="overview" aria-labelledby="h-overview">
-        <div class="view-head"><span class="vh-ico" data-ico="pulse"></span><div><h1 id="h-overview">Overview</h1><p>What the 60s sampler sees, and where each vital is heading.</p></div></div>
-        <div class="vitals" id="vitals"></div>
-        <div class="two">
-          <div class="card">
-            <div class="card-head"><h2><span class="ember">FORGE</span> anticipation</h2><span class="card-note" id="forge-note"></span></div>
-            <div id="findings"></div>
+        <div class="view-head"><span class="vh-ico" data-ico="pulse"></span><div><h1 id="h-overview">Your machine</h1><p class="verdict" id="verdict" role="status">Reading your machine...</p></div></div>
+        <div class="machine-row">
+          <div class="card machine-card">
+            <div id="machine"></div>
+            <p class="machine-hint">Click a part to see what it is doing.</p>
           </div>
-          <div class="card">
-            <div class="card-head"><h2>Health score</h2><button class="btn btn-ghost btn-sm" id="health-refresh" type="button"><span class="ico" data-ico="refresh"></span>Re-check</button></div>
-            <div class="health" id="health"></div>
-          </div>
+          <div class="card inspector" id="inspector" aria-live="polite"></div>
         </div>
         <div class="card">
-          <div class="card-head"><h2>Recent alerts</h2><span class="card-note">sentinel_alerts.log</span></div>
+          <div class="card-head"><h2>Recent alerts</h2></div>
           <div id="alerts"></div>
         </div>
+        <details class="fold" id="ov-more">
+          <summary>Show more</summary>
+          <div class="fold-body">
+            <div class="vitals" id="vitals"></div>
+            <div class="two">
+              <div class="card">
+                <div class="card-head"><h2>What is changing</h2><span class="card-note" id="forge-note"></span></div>
+                <div id="findings"></div>
+              </div>
+              <div class="card">
+                <div class="card-head"><h2>Health check</h2><button class="btn btn-ghost btn-sm" id="health-refresh" type="button"><span class="ico" data-ico="refresh"></span>Check again</button></div>
+                <div class="health" id="health"></div>
+              </div>
+            </div>
+          </div>
+        </details>
       </section>
 
       <!-- Processes -->
       <section class="view" id="view-processes" data-view="processes" aria-labelledby="h-processes">
-        <div class="view-head"><span class="vh-ico" data-ico="cpu"></span><div><h1 id="h-processes">Processes</h1><p>Top processes by CPU / RAM. Kill sends SIGTERM (never SIGKILL); suspend freezes until resumed. Protected processes are never targets.</p></div></div>
+        <div class="view-head"><span class="vh-ico" data-ico="cpu"></span><div><h1 id="h-processes">Processes</h1><p>What is running, and what it uses. Closing is always gentle; protected processes cannot be touched.</p></div></div>
         <div class="toolbar">
           <label class="field"><span class="ico" data-ico="search"></span><span class="sr-only">Filter processes</span><input class="input" id="ps-search" type="search" placeholder="Filter by name, PID or category" autocomplete="off"></label>
           <label class="sr-only" for="ps-sort">Sort</label>
           <select class="select" id="ps-sort"><option value="cpu">Sort: CPU</option><option value="ram">Sort: RAM</option><option value="name">Sort: name</option><option value="runtime">Sort: runtime</option></select>
           <button class="btn btn-ghost" id="ps-refresh" type="button"><span class="ico" data-ico="refresh"></span>Refresh</button>
           <span class="grow"></span>
-          <button class="btn btn-ghost" id="ps-purge" type="button" data-needs-bridge><span class="ico" data-ico="zap"></span>Purge RAM (sudo -n)</button>
+          <button class="btn btn-ghost" id="ps-purge" type="button" data-needs-bridge><span class="ico" data-ico="zap"></span>Free inactive memory</button>
         </div>
         <div class="card card-flush">
           <table class="table" id="ps-table">
@@ -98,21 +113,21 @@
 
       <!-- Clean -->
       <section class="view" id="view-clean" data-view="clean" aria-labelledby="h-clean">
-        <div class="view-head"><span class="vh-ico" data-ico="broom"></span><div><h1 id="h-clean">Clean</h1><p>Scan first, review every category, then clean what you ticked. Trash-first: nothing is deleted permanently, and anything Trash refuses is skipped, never escalated.</p></div></div>
+        <div class="view-head"><span class="vh-ico" data-ico="broom"></span><div><h1 id="h-clean">Clean</h1><p>Look first, choose, then clean. Everything goes to the Trash, so you can take it back.</p></div></div>
         <ol class="stepper" id="clean-stepper" aria-label="Clean funnel"><li class="is-current" aria-current="step">Scan</li><li>Review</li><li>Confirm</li><li>Done</li></ol>
         <div class="card" id="clean-stage"></div>
       </section>
 
       <!-- Security -->
       <section class="view" id="view-security" data-view="security" aria-labelledby="h-security">
-        <div class="view-head"><span class="vh-ico" data-ico="shield"></span><div><h1 id="h-security">Security</h1><p>Firewall, disk encryption, system protections, updates, listening ports, SSH, remote tools and suspicious processes -- scored /100.</p></div></div>
+        <div class="view-head"><span class="vh-ico" data-ico="shield"></span><div><h1 id="h-security">Security</h1><p>What protects this machine, and what to fix first.</p></div></div>
         <div class="toolbar">
-          <button class="btn btn-primary" id="sec-scan" type="button"><span class="ico" data-ico="shield"></span>Run security scan</button>
+          <button class="btn btn-primary" id="sec-scan" type="button"><span class="ico" data-ico="shield"></span>Check again</button>
           <span class="muted" id="sec-note"></span>
         </div>
         <div id="sec-result"></div>
         <div class="card">
-          <div class="card-head"><h2>Quarantine a process</h2><span class="card-note">kill + block its binary in the application firewall (sudo)</span></div>
+          <div class="card-head"><h2>Quarantine a process</h2><span class="card-note">closes it and blocks its network access</span></div>
           <div class="toolbar">
             <label class="sr-only" for="q-pid">PID to quarantine</label>
             <input class="input input-sm" id="q-pid" type="text" inputmode="numeric" placeholder="PID" autocomplete="off">
@@ -124,7 +139,7 @@
 
       <!-- Docker -->
       <section class="view" id="view-docker" data-view="docker" aria-labelledby="h-docker">
-        <div class="view-head"><span class="vh-ico" data-ico="box"></span><div><h1 id="h-docker">Docker</h1><p>Containers, images and volumes. The only prune here is guarded: dangling images only, never volumes, never <code>-a</code>.</p></div></div>
+        <div class="view-head"><span class="vh-ico" data-ico="box"></span><div><h1 id="h-docker">Docker</h1><p>Containers, images and volumes. Only unused images can be removed here, never your data.</p></div></div>
         <div class="toolbar">
           <button class="btn btn-ghost" id="dk-refresh" type="button"><span class="ico" data-ico="refresh"></span>Refresh</button>
           <span class="grow"></span>
@@ -137,7 +152,7 @@
 
       <!-- Disk -->
       <section class="view" id="view-disk" data-view="disk" aria-labelledby="h-disk">
-        <div class="view-head"><span class="vh-ico" data-ico="disk"></span><div><h1 id="h-disk">Disk</h1><p>Where the space goes, and the biggest files. Reveal opens Finder; nothing here deletes.</p></div></div>
+        <div class="view-head"><span class="vh-ico" data-ico="disk"></span><div><h1 id="h-disk">Disk</h1><p>Where the space goes, and the biggest files. Nothing is deleted from here.</p></div></div>
         <div class="card">
           <div class="card-head"><h2>Usage</h2>
             <div class="toolbar toolbar-tight">
@@ -162,48 +177,48 @@
 
       <!-- Sentinel -->
       <section class="view" id="view-sentinel" data-view="sentinel" aria-labelledby="h-sentinel">
-        <div class="view-head"><span class="vh-ico" data-ico="mark"></span><div><h1 id="h-sentinel">AegisForge Sentinel</h1><p>The proactive layer: a 60s sampler, five anticipatory detectors (notify-only), and opt-in auto-remediation that is OFF unless you turn it on here.</p></div></div>
+        <div class="view-head"><span class="vh-ico" data-ico="mark"></span><div><h1 id="h-sentinel">Watch</h1><p>It watches your machine every minute and warns you early. It acts on its own only if you allow it.</p></div></div>
         <div class="two">
           <div class="card">
-            <div class="card-head"><h2>Sampler</h2><span class="card-note">60 s sampler (LaunchAgent / systemd timer / scheduled task)</span></div>
+            <div class="card-head"><h2>Status</h2></div>
             <div id="sn-status"></div>
           </div>
           <div class="card">
-            <div class="card-head"><h2><span class="ember">FORGE</span> trends</h2><span class="card-note" id="sn-trend-note"></span></div>
+            <div class="card-head"><h2>Trends</h2><span class="card-note" id="sn-trend-note"></span></div>
             <div id="sn-trends"></div>
           </div>
         </div>
         <div class="card">
-          <div class="card-head"><h2>Detectors</h2><span class="card-note">always on, notify-only</span></div>
+          <div class="card-head"><h2>What it watches</h2><span class="card-note">it only warns you</span></div>
           <div id="sn-detectors"></div>
         </div>
         <div class="card">
-          <div class="card-head"><h2>Auto-remediation <span class="chip chip-amber">opt-in</span></h2><span class="card-note">default OFF -- each switch writes sentinel.conf</span></div>
+          <div class="card-head"><h2>What it may do alone</h2><span class="card-note">off until you turn it on</span></div>
           <div id="sn-auto"></div>
         </div>
-        <div class="card">
-          <div class="card-head"><h2>Thresholds</h2><span class="card-note" id="sn-conf-path">read-only here; edit sentinel.conf or use the CLI</span></div>
-          <div id="sn-thresholds" class="kv"></div>
-        </div>
+        <details class="fold">
+          <summary>Thresholds</summary>
+          <div class="card"><p class="card-note" id="sn-conf-path"></p><div id="sn-thresholds" class="kv"></div></div>
+        </details>
       </section>
 
       <!-- Appareils (Sentinel OS Intrus) : contenu construit par intrus.js -->
       <section class="view" id="view-devices" data-view="devices" aria-labelledby="h-devices">
-        <div class="view-head"><span class="vh-ico" data-ico="radar"></span><div><h1 id="h-devices">Appareils</h1><p>Qui est sur le reseau, qui frappe a la porte, quelle cle USB est branchee. Intrus observe et vous previent ; il ne bloque que ce que vous activez ici.</p></div></div>
+        <div class="view-head"><span class="vh-ico" data-ico="radar"></span><div><h1 id="h-devices">Appareils</h1><p>Qui est sur le réseau, qui frappe à la porte, quelle clé USB est branchée. Intrus observe et vous prévient ; il ne bloque que ce que vous activez ici.</p></div></div>
         <div id="dv-hero"></div>
         <div id="dv-protect"></div>
         <div class="tabs" id="dv-tabs" role="tablist" aria-label="Filtre des appareils"><button class="tab is-active" data-tab="all" type="button" role="tab" aria-selected="true">Tous</button><button class="tab" data-tab="new" type="button" role="tab" aria-selected="false">Nouveaux</button><button class="tab" data-tab="suspicious" type="button" role="tab" aria-selected="false">Suspects</button><button class="tab" data-tab="known" type="button" role="tab" aria-selected="false">Connus</button></div>
         <div class="card card-flush" id="dv-list" role="tabpanel"></div>
         <div class="two">
-          <div class="card"><div class="card-head"><h2>Dernieres alertes</h2><span class="card-note" id="dv-alerts-note"></span></div><div id="dv-alerts"></div></div>
-          <div class="card"><div class="card-head"><h2>Qui frappe a la porte</h2><span class="card-note">tentatives entrantes, par source</span></div><div id="dv-inbound"></div></div>
+          <div class="card"><div class="card-head"><h2>Dernières alertes</h2><span class="card-note" id="dv-alerts-note"></span></div><div id="dv-alerts"></div></div>
+          <div class="card"><div class="card-head"><h2>Qui frappe à la porte</h2><span class="card-note">tentatives entrantes, par source</span></div><div id="dv-inbound"></div></div>
         </div>
         <div class="card"><div class="card-head"><h2>Capteurs</h2><span class="card-note">sos-intrus status</span></div><div id="dv-sensors" class="dv-sensors"></div></div>
       </section>
 
       <!-- Web shield (Sentinel OS: sentinel-os/apps/webshield) -->
       <section class="view" id="view-web" data-view="web" aria-labelledby="h-web">
-        <div class="view-head"><span class="vh-ico" data-ico="globe"></span><div><h1 id="h-web">Web shield</h1><p>Malware, phishing and scam domains stopped at the DNS, before the page even loads. Lists refresh every 6 h; each block names its reason.</p></div></div>
+        <div class="view-head"><span class="vh-ico" data-ico="globe"></span><div><h1 id="h-web">Web shield</h1><p>Dangerous sites are stopped before the page even loads.</p></div></div>
         <div class="toolbar">
           <button class="btn btn-ghost" id="ws-refresh" type="button"><span class="ico" data-ico="refresh"></span>Refresh</button>
           <span class="muted" id="ws-note"></span>
@@ -248,6 +263,8 @@
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
 <script src="/app.js"></script>
+<script src="/machine.js"></script>
 <script src="/intrus.js"></script>
+<script src="/i18n.js"></script>
 </body>
 </html>

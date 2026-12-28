@@ -58,6 +58,9 @@ _STATIC = {
     "/index.html": ("index.html", "text/html; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/machine.js": ("machine.js", "text/javascript; charset=utf-8"),
+    "/i18n.js": ("i18n.js", "text/javascript; charset=utf-8"),
+    "/icon.png": ("icon.png", "image/png"),
     "/mark.svg": ("mark.svg", "image/svg+xml"),
     # Sentinel OS "Appareils" (Intrus lane): its own files, so the core page stays untouched
     "/intrus.js": ("intrus.js", "text/javascript; charset=utf-8"),

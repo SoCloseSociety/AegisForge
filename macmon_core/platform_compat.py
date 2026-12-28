@@ -162,34 +162,9 @@ def _escape_ps(s: str) -> str:
 
 
 def notify(title: str, message: str):
-    """Best-effort desktop notification on any platform."""
-    try:
-        if IS_MAC:
-            subprocess.run(
-                ["osascript", "-e",
-                 f'display notification "{_escape_applescript(message)}" with title "{_escape_applescript(title)}"'],
-                capture_output=True, timeout=5, stdin=subprocess.DEVNULL)
-        elif IS_WINDOWS:
-            # PowerShell balloon/toast via the shell (no external deps).
-            # ShowBalloonTip is async: without the sleep, PowerShell exits and
-            # disposes the NotifyIcon before the balloon renders (rc=0, so the
-            # failure is silent). Hold the process open, then dispose cleanly.
-            ps = (
-                "[reflection.assembly]::loadwithpartialname('System.Windows.Forms') > $null;"
-                "$n = New-Object System.Windows.Forms.NotifyIcon;"
-                "$n.Icon = [System.Drawing.SystemIcons]::Information;"
-                "$n.Visible = $true;"
-                f"$n.ShowBalloonTip(5000, '{_escape_ps(title)}', '{_escape_ps(message)}', 'Info');"
-                "Start-Sleep -Seconds 6;"
-                "$n.Dispose();"
-            )
-            subprocess.run(["powershell", "-NoProfile", "-Command", ps],
-                           capture_output=True, timeout=12, stdin=subprocess.DEVNULL)
-        elif IS_LINUX:
-            subprocess.run(["notify-send", title, message], capture_output=True, timeout=5,
-                           stdin=subprocess.DEVNULL)
-    except Exception:
-        pass
+    """Best-effort desktop notification on any platform (wording and display: notices.py)."""
+    from . import notices
+    notices.show(notices.compose(title, message, notices.language()))
 
 
 # ── DNS flush ────────────────────────────────────────────────────────────

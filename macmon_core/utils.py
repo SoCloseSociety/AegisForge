@@ -120,29 +120,14 @@ def _applescript_escape(s: str) -> str:
 
 
 def send_notification(title: str, message: str, style: str = "osascript"):
-    # Off macOS, osascript does not exist: route to the platform notifier
-    # (PowerShell toast on Windows, notify-send on Linux).
+    from . import notices
+    n = notices.compose(title, message, notices.language())
     from .platform_compat import IS_MAC
-    from .platform_compat import notify as _os_notify
-    if not IS_MAC:
-        _os_notify(title, message)
+    if not IS_MAC or style == "osascript":
+        notices.show(n)
         return
-    if style == "osascript":
-        try:
-            msg = _applescript_escape(message)
-            ttl = _applescript_escape(title)
-            subprocess.run(
-                [
-                    "osascript", "-e",
-                    f'display notification "{msg}" with title "{ttl}"',
-                ],
-                capture_output=True,
-                timeout=5,
-                stdin=subprocess.DEVNULL,
-            )
-        except Exception:
-            pass
-    elif style == "terminal-notifier":
+    title, message = n.title, n.body
+    if style == "terminal-notifier":
         try:
             subprocess.run(
                 ["terminal-notifier", "-title", title, "-message", message],
