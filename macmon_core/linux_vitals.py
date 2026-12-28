@@ -65,7 +65,7 @@ def _mounts(root: str) -> dict:
     return out
 
 
-def volumes(root: str = "/", statvfs=os.statvfs) -> list[dict]:
+def volumes(root: str = "/", statvfs=None) -> list[dict]:
     """Every real local volume once, plus a tmpfs /tmp. Network filesystems are
     left out: a dead server would hang the sampler."""
     groups: dict = {}
@@ -81,7 +81,7 @@ def volumes(root: str = "/", statvfs=os.statvfs) -> list[dict]:
             continue
         mp, fs, tmp = mounts[0][3], mounts[0][4], mounts[0][6]
         try:
-            v = statvfs(os.path.join(root, mp.lstrip("/")))
+            v = (statvfs or os.statvfs)(os.path.join(root, mp.lstrip("/")))
         except OSError:
             continue
         if not v.f_blocks:
