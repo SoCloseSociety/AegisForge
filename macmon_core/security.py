@@ -450,6 +450,24 @@ def _parse_lsof_line(line: str):
     return None
 
 
+def is_own_port(port: int, process: str) -> bool:
+    """adb talking to a phone over Wi-Fi on 5555 is what adb does; any other
+    program on that port stays suspicious."""
+    return port == 5555 and re.sub(r"\.exe$", "", (process or "").lower()) == "adb"
+
+
+def psutil_port_hit(conn):
+    """(port, desc) when this connection goes to a port known from backdoors, else None."""
+    port = conn.raddr.port if conn.raddr else None
+    if port not in SUSPICIOUS_PORTS:
+        return None
+    try:
+        name = psutil.Process(conn.pid).name() if conn.pid else ""
+    except psutil.Error:
+        name = ""
+    return None if is_own_port(port, name) else (port, SUSPICIOUS_PORTS[port])
+
+
 def _suspicious_port_hit(name_col: str, state: str):
     """Return (port, desc) if a REMOTE port of an outbound connection or a
     LOCAL listening port is in SUSPICIOUS_PORTS, else None."""
@@ -487,7 +505,7 @@ def _find_suspicious_connections() -> list[str] | None:
         process, pid, _, name_col, state = parsed
 
         hit = _suspicious_port_hit(name_col, state)
-        if hit:
+        if hit and not is_own_port(hit[0], process):
             port, desc = hit
             if "LISTEN" in state:
                 suspicious.append(f"PID {pid} ({process}) listening on port {port} ({desc})")
@@ -507,7 +525,7 @@ def _find_remote_tools() -> list[str]:
                 if tool in pname:
                     mem = p.info.get("memory_info")
                     ram = mem.rss if mem else 0
-                    t = tools.setdefault((p.info["name"] or tool).lower(), [p.info["name"], [], 0])
+                    t = tools.setdefault(tool, [p.info["name"], [], 0])
                     t[1].append(p.info["pid"])
                     t[2] += ram
                     break

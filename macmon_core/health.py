@@ -30,6 +30,14 @@ def _alert_lines() -> dict:
         return {}
 
 
+def swap_status(used: int) -> str:
+    """The swap file grows on demand on macOS and Windows: a share of its present size
+    says nothing, so it is judged in GB, on the same lines as the alerts."""
+    lines = _alert_lines()
+    crit, high = float(lines.get("swap_critical_gb") or 16), float(lines.get("swap_used_gb") or 8)
+    return "fail" if used / 1e9 >= crit else "warn" if used / 1e9 >= high else "pass"
+
+
 def run_health(fix: bool = False, report: bool = False, json_out: bool = False):
     if json_out:
         # Machine-readable mode: print ONLY the JSON, no rich output
@@ -103,8 +111,9 @@ def _run_all_checks() -> list[dict]:
     swap_pct = swap.percent if swap.total > 0 else 0
     checks.append({
         "name": "Swap Usage",
-        "status": "fail" if swap_pct > 80 else "warn" if swap_pct > 50 else "pass",
+        "status": swap_status(swap.used),
         "detail": f"{swap_pct:.1f}% ({format_size(swap.used)})",
+        "fix_hint": "Close the heaviest apps: `aegis ps --sort ram`",
         "value": swap_pct,
     })
 

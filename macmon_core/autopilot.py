@@ -416,10 +416,11 @@ def _evaluate_security_rules(db, cfg: dict):
 
     # Rule: Detect suspicious network connections on known bad ports
     try:
-        from .security import SUSPICIOUS_PORTS
+        from .security import psutil_port_hit
         for conn in psutil.net_connections(kind="inet"):
-            if conn.raddr and conn.raddr.port in SUSPICIOUS_PORTS:
-                port_desc = SUSPICIOUS_PORTS[conn.raddr.port]
+            hit = psutil_port_hit(conn)
+            if hit:
+                port_desc = hit[1]
                 if _can_fire(db, f"Suspicious Port {conn.raddr.port}", 10):
                     msg = f"Suspicious connection to port {conn.raddr.port} ({port_desc}) -> {conn.raddr.ip}"
                     _autopilot_log(msg)

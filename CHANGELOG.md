@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Ollama: recent versions run models in `llama-server`, which was not recognised, so a model at work was called idle and could be unloaded. A model kept loaded on purpose is left alone, one on a graphics card no longer counts as system memory, and "idle" needs ten quiet minutes.
 - `aegis disk` and `aegis bigfiles` read folders in parallel and answer within a minute, saying so when something was too big to finish; they ran for minutes on a home with millions of files. `bigfiles /` also looks at the other volumes and at the near folders first; `disk /` names the volumes it did not count; a folder you may not open says "no access" instead of 0. Paths are shown whole.
 - `aegis health`: an empty temperature header on the motherboard (a fixed 127 C) is no longer an overheating machine, and the disk line is the one the alerts use.
+- macOS, seen on a real Mac: swap is judged in GB (the file grows on demand, so 72 % of it meant 2 GB), `adb` reaching a phone on its own port is not a backdoor, and one remote tool made of two programs counts once.
 - The last English phrases of the French page are translated.
 - A high load is an alert on Linux only when programs really wait for a processor (PSI), not when background work queues.
 - `aegis health`: a few finished processes, or a machine never cleaned, no longer cost points. A remote-access tool with two processes counts once.
@@ -40,7 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The process list showed "No processes" while it was still loading.
 
 ### Fixed -- macOS and safety-core audit
-Nothing below was run on a real Mac: OS commands, the Trash and iCloud flags are faked in `tests/test_mac_audit.py`.
+The suite and every read-only command were run on a real Mac (macOS 26, Apple silicon). Removals, the Trash and iCloud flags are only faked, in `tests/test_mac_audit.py`.
 - **Wrong target.** No cleaner removes a folder that is, or contains, a mounted volume, the home folder or a parent of it. Temp scans stop at another volume (`hdiutil attach -mountrandom /tmp`) and need an old ctime too: a file just extracted with a 2019 mtime is not old. Logs, temp files, stale projects, duplicates and broken links are re-checked right before removal.
 - `ports --free` kills listeners only. The `lsof` fallback also matched clients, so freeing 3000 could kill the browser showing the page. macOS's own holders (ControlCenter on 5000) are left alone, and a process that cannot be read is no longer called dead and SIGKILLed.
 - `sweep` no longer deletes `yarn.lock`, `Cargo.lock` and the like found in the home folder: a lock file with content other than a PID is a document. Orphan and daemon PIDs are checked for reuse.

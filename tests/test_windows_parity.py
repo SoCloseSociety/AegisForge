@@ -497,6 +497,7 @@ def test_running_browser_is_skipped_and_cookies_refused(monkeypatch, tmp_path, c
     cleaner._clean_browsers(all_browsers=True, cookies=True, force_yes=True)
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="macOS moves the creation date back with the mtime")
 def test_fresh_files_with_an_old_mtime_are_not_old_on_windows(monkeypatch, tmp_path):
     f = tmp_path / "setup.dat"
     f.write_text("x")

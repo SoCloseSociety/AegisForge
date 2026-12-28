@@ -228,7 +228,7 @@ def test_a_finished_calm_process_leaves_no_trace_in_the_state():
     from macmon_core import guard
     g = {"streak": {"5:1": 0, "6:1": 2}}
     table = [{"pid": p, "ct": 1, "cpu": 0.0, "rss": 0, "name": "x", "ppid": 1, "user": "u"} for p in (5, 6, 7)]
-    guard.step(table, dict(guard.DEFAULTS), g, now=1000.0, self_pids=set(), me="u")
+    guard.step(table, dict(guard.DEFAULTS, guard_mode="act"), g, now=1000.0, self_pids=set(), me="u")
     assert g["streak"] == {}
 
 
@@ -304,3 +304,23 @@ def test_a_closed_folder_is_unknown_not_empty(tmp_path, monkeypatch):
         return real(p)
     monkeypatch.setattr(disk.os, "scandir", scandir)
     assert disk._disk_entries(tmp_path)[0]["denied"] is True
+
+
+def test_adb_on_its_own_port_is_not_a_backdoor(monkeypatch):
+    lsof = "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n" + "".join(
+        f"{n} {p} me 9u IPv4 0x1 0t0 TCP 10.0.0.2:5{p}->10.0.0.9:5555 (ESTABLISHED)\n" for n, p in (("adb", 11), ("helper", 22)))
+    monkeypatch.setattr(security, "run_cmd", lambda *a, **k: (lsof, "", 0))
+    assert security._find_suspicious_connections() == ["PID 22 (helper) -> port 5555 (Android ADB / backdoor)"]
+    conn = types.SimpleNamespace(raddr=types.SimpleNamespace(port=5555, ip="10.0.0.9"), pid=11)
+    for name, hit in (("adb.exe", None), ("helper", (5555, security.SUSPICIOUS_PORTS[5555]))):
+        monkeypatch.setattr(security.psutil, "Process", lambda pid, name=name: types.SimpleNamespace(name=lambda: name))
+        assert security.psutil_port_hit(conn) == hit
+
+
+def test_a_growing_swap_file_is_judged_in_gigabytes(monkeypatch):
+    from macmon_core import health
+    monkeypatch.setattr(health, "IS_LINUX", False)
+    monkeypatch.setattr(sentinel, "_conf", lambda: {"swap_used_gb": 9.0, "swap_critical_gb": 12.0})
+    for used, status in ((2.2e9, "pass"), (10e9, "warn"), (13e9, "fail")):
+        monkeypatch.setattr(health.psutil, "swap_memory", lambda used=used: types.SimpleNamespace(percent=72.4, total=3.2e9, used=used))
+        assert next(c for c in health._run_all_checks() if c["name"] == "Swap Usage")["status"] == status

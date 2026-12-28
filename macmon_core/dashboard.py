@@ -31,6 +31,7 @@ from rich.text import Text
 
 from .config import load_config
 from .platform_compat import IS_LINUX, IS_MAC, load_average, tightest_disk_path
+from .health import swap_status
 from .utils import (
     CATEGORY_EMOJI,
     categorize_process,
@@ -231,11 +232,11 @@ def _refresh_security_cache():
                 score -= 15
 
         try:
-            from .security import SUSPICIOUS_PORTS
+            from .security import psutil_port_hit
             for conn in psutil.net_connections(kind="inet"):
-                if conn.raddr and conn.raddr.port in SUSPICIOUS_PORTS:
-                    desc = SUSPICIOUS_PORTS[conn.raddr.port]
-                    findings.append(("[red]ALERT[/]", f"Port {conn.raddr.port} ({desc})"))
+                hit = psutil_port_hit(conn)
+                if hit:
+                    findings.append(("[red]ALERT[/]", f"Port {hit[0]} ({hit[1]})"))
                     score -= 10
         except (psutil.AccessDenied, PermissionError, ImportError):
             pass
@@ -418,7 +419,7 @@ def _build_memory_panel() -> Panel:
     lines.append("")
 
     swap_pct = swap.percent if swap.total > 0 else 0
-    swap_color = "red" if swap_pct > 80 else "yellow" if swap_pct > 50 else "green"
+    swap_color = {"fail": "red", "warn": "yellow"}.get(swap_status(swap.used), "green")
     lines.append(f"  Swap     {_bar(swap_pct, 25, swap_color)}")
     lines.append(f"           [dim]{format_size(swap.used)} / {format_size(swap.total)}[/]")
 
@@ -600,8 +601,8 @@ def _build_alerts_panel(cpu_pct: float) -> Panel:
         lines.append("  [yellow]\u26a0 WARNING[/]  Disk < 15GB")
 
     swap = psutil.swap_memory()
-    if swap.percent > 80:
-        lines.append("  [red bold]\u26a0 CRITICAL[/] Swap > 80%")
+    if swap_status(swap.used) == "fail":
+        lines.append(f"  [red bold]\u26a0 CRITICAL[/] Swap: {format_size(swap.used)}")
 
     if not lines:
         lines.append("  [green]\u2714 All systems nominal[/]")
