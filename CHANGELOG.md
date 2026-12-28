@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed -- the app, the icon, the notifications
+- **Home screen: a drawing of the machine.** Click the processor, the memory, the disk, the overflow or the shield to see what it is doing and act on it. Security and Watch show only what needs a look; ports, paths, pids and commands are folded. Readable from 300 px wide to 200 % scale, dark and light.
+- **French and English**, following the system, with a switch in the sidebar.
+- **New icon** (chrome shield, obsidian plate, ember coal), in the same family as the other Forge apps. `scripts/make_icons.py` makes every size: macOS, Windows, Linux, the page, Android adaptive / round / monochrome / notification.
+- **Notifications** (`macmon_core/notices.py`): each alert says what happens and what to do, without pid, command or jargon, in the user's language, with the AegisForge name, icon and urgency (toast on Windows, `notify-send` on Linux, the branded applet on macOS). While a condition lasts, reminders space out (15 min, 30 min, 1 h ... 12 h): 8 a day at most instead of 96. `notify_lang` forces a language; `{page}` in `notify_env` lets a desktop open the page that answers the alert.
+- `macmon_core/local_actions.py`: opt-in actions for a desktop that shows the page without pywebview (off by default; `packaging/sentinel-os/zz_actions.py`).
+
+### Fixed -- app and packaging
+- The page said "All clear" with a full swap: the verdict now follows the worst part of the machine.
+- `pip install` shipped no `assets/`: the app page was missing.
+- On a login named like a protected program, every process under that home folder was protected.
+- The process list showed "No processes" while it was still loading.
+
 ### Fixed -- macOS and safety-core audit
 Nothing below was run on a real Mac: OS commands, the Trash and iCloud flags are faked in `tests/test_mac_audit.py`.
 - **Wrong target.** No cleaner removes a folder that is, or contains, a mounted volume, the home folder or a parent of it. Temp scans stop at another volume (`hdiutil attach -mountrandom /tmp`) and need an old ctime too: a file just extracted with a 2019 mtime is not old. Logs, temp files, stale projects, duplicates and broken links are re-checked right before removal.
