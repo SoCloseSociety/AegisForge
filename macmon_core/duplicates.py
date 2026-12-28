@@ -11,6 +11,7 @@ from rich.panel import Panel
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
+from .platform_compat import IS_WINDOWS, is_cloud_placeholder, is_junction, prune_junctions, trash_refusal
 from .utils import confirm_action, console, format_size, log_action
 
 try:
@@ -34,6 +35,10 @@ def _trash_or_rm(path: Path, permanent: bool = False) -> bool:
         except OSError:
             return False
         return not path.exists()
+    why = trash_refusal(path)
+    if why:   # Windows would delete it for good and call it a success
+        console.print(f"[yellow]Skipped ({why}): {path}[/]")
+        return False
     if send2trash:
         try:
             send2trash(str(path))
@@ -48,6 +53,10 @@ SKIP_DIRS = {
     ".git", "node_modules", ".venv", "venv", "__pycache__",
     ".Trash", "Library", ".Spotlight-V100", ".fseventsd", "CloudStorage",
 }
+if IS_WINDOWS:
+    # AppData is Windows' Library: identical files there belong to installed programs
+    SKIP_DIRS |= {"AppData", "$RECYCLE.BIN", "$Recycle.Bin", "System Volume Information", "Windows",
+                  "Program Files", "Program Files (x86)", "ProgramData"}
 
 
 def _is_under(path: Path, root: str) -> bool:
@@ -113,6 +122,8 @@ def run_dupes(
                 # Skip iCloud dataless files -- hashing them would trigger downloads
                 if hasattr(stat, "UF_DATALESS") and getattr(st, "st_flags", 0) & stat.UF_DATALESS:
                     continue
+                if is_cloud_placeholder(st):
+                    continue   # same reason, OneDrive
                 if st.st_size > 0:
                     size_groups[st.st_size].append(f)
             except (OSError, PermissionError):
@@ -245,7 +256,7 @@ def run_dupes(
 def _walk_files(base: Path):
     try:
         for entry in base.iterdir():
-            if entry.is_symlink():
+            if entry.is_symlink() or is_junction(entry):
                 continue
             if entry.is_dir():
                 if entry.name in SKIP_DIRS:
@@ -281,6 +292,7 @@ def _find_empty_dirs(paths: list[str], permanent: bool, force_yes: bool):
             continue
         for root, dirs, files in os.walk(base):
             dirs[:] = [d for d in dirs if d not in SKIP_DIRS]  # Never descend into skipped dirs
+            prune_junctions(root, dirs)
             for name in dirs:
                 d = Path(root) / name
                 try:

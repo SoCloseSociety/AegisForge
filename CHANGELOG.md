@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added -- Windows parity: security audit, startup, uninstall, health, cleaner
+- `aegis security` on Windows: antivirus state (Defender or the registered product), firewall profiles (policy over local value), BitLocker, UAC, Windows Update + pending restart, Remote Desktop (NLA), SMBv1, listening ports, Secure Boot, suspicious startup items and processes. Registry first, PowerShell with a timeout only where no registry value exists, never translated text. What cannot be read is N/A, not scored, and lowers `coverage`. Read-only: no `--apply`. The app's Security tab and the 6-hourly sampler audit use it too.
+- `aegis startup` on Windows: Run / RunOnce keys, startup folders, scheduled tasks; broken and suspicious items. Disable / enable write Task Manager's own per-user flag; machine-wide items and tasks are shown only.
+- `aegis uninstall` on Windows: installed programs from the registry; the vendor uninstaller starts only after a confirmation `--yes` does not skip; leftover folders are listed, never removed.
+- `aegis health` on Windows adds pending restart, drive health, broken startup items and the other fixed drives. A row that could not be read is not scored.
+- `aegis clean` on Windows: crash dumps, error reports, caches of closed browsers (never cookies or logins). `aegis auto` maps to the sentinel.
+
+### Fixed -- Windows
+- Sentinel task: never ran on battery (Task Scheduler's default for `schtasks /sc minute`), flashed a console window every minute after a pip / pipx install, and every ping / PowerShell child opened one too.
+- Alerts: an idle PC raised "runaway process: System Idle Process"; a crafted process name could run PowerShell code through the notification text; latency was never read on a non-English Windows; a BOM in `sentinel.conf` made the whole file ignored.
+- Kill / suspend / free-port: `csrss`, `winlogon`, `lsass`, `svchost`, `explorer`, PID 4 and the user's own shell are now protected. `Code.exe` and `node.exe` get their category (VS Code was not recognised as an IDE, so not protected). `aegis nice` maps to priority classes instead of failing with WinError 87. `sweep` no longer treats a process it may not read as a dead port holder (all systems).
+- Cleaner: the walkers followed directory junctions out of the temp folder; freshly unpacked files with old dates, live PyInstaller folders and opened Outlook attachments were cleaned; a file on a network or removable drive was deleted for good instead of skipped. `aegis dupes` entered AppData and downloaded online-only OneDrive files.
+- The disk figure followed the current drive instead of the system drive. Command output in the OEM code page and redirected output no longer crash. `aegis config --edit` opens Notepad when EDITOR is unset. The guard can pause and resume, and `sentinel.state` is locked.
+
 ### Added -- Linux parity: security audit, startup, uninstall, health, systemd timer, the guard
 - `aegis security` on Linux: a real audit (nftables / ufw / firewalld default policy, listening sockets and what binds them, effective sshd settings with Include + first-value-wins + Match, AppArmor / SELinux, unattended-upgrades + pending security updates, LUKS on the data filesystems, failed logins from the journal, sudoers ownership / modes / NOPASSWD ALL, world-writable PATH entries, Secure Boot + kernel lockdown, fail2ban, suspicious processes, remote-access tools) scored /100 with a `coverage` count: what needs root reads as N/A, never as a pass. `--json` prints pure JSON. `--apply` (root) runs only low-risk, reversible fixes; SSH and firewall stay hints.
 - `aegis startup` on Linux: systemd system + user units and XDG autostart (user overrides system, OnlyShowIn / NotShowIn, broken Exec, suspicious Exec). Disable / enable are reversible and user-level only (a `Hidden=true` override, `systemctl --user`); system units are printed, never changed.

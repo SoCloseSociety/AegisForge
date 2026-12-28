@@ -41,7 +41,10 @@ from . import aegis
 from .aegis import AEGIS_THEME, BRAND, C, ENGINE, LEVEL_STYLE, TAGLINE
 from .utils import MACMON_DIR, console
 from . import guard as _guard
-from .platform_compat import IS_LINUX, IS_MAC, IS_WINDOWS, OS_NAME, load_average, notify as _os_notify, require_os, root_disk_path
+from .platform_compat import (
+    IS_LINUX, IS_MAC, IS_WINDOWS, OS_NAME, load_average, no_window, notify as _os_notify, require_os,
+    root_disk_path, system_exe,
+)
 
 REPO_DIR = Path(__file__).resolve().parent.parent
 # venv interpreter path differs on Windows (.venv/Scripts/python.exe)
@@ -154,7 +157,9 @@ def _conf() -> dict:
     cfg = dict(DEFAULTS)
     for src in (SYSTEM_CONF, CONF):
         try:
-            data = json.loads(src.read_text())
+            # utf-8-sig: Notepad and PowerShell save a BOM, which json rejects -- the
+            # whole file was then ignored without a word
+            data = json.loads(src.read_text(encoding="utf-8-sig"))
             if isinstance(data, dict):
                 cfg.update(data)
         except Exception:
@@ -170,6 +175,9 @@ def _run(cmd: list[str], timeout: float = 15, text: bool = True, input=None, **k
         kw["stdin"] = subprocess.DEVNULL
     else:
         kw["input"] = input
+    if text:
+        kw.setdefault("errors", "replace")   # localised tool output is not always valid in the locale's code page
+    kw = {**no_window(), **kw}
     return subprocess.run(cmd, capture_output=True, text=text, timeout=timeout, **kw)
 
 
@@ -306,14 +314,19 @@ def _ping_rtt():
     # Linux iputils -t is TTL (a TTL of 3 expires mid-route -> no time= line),
     # and Windows uses -n (count) / -w (timeout ms) instead of -c/-t.
     if IS_WINDOWS:
-        cmd = ["ping", "-n", "1", "-w", "3000", "1.1.1.1"]
+        cmd = [system_exe("ping.exe"), "-n", "1", "-w", "3000", "1.1.1.1"]
     elif IS_MAC:
         cmd = ["ping", "-c", "1", "-t", "3", "1.1.1.1"]
     else:  # Linux
         cmd = ["ping", "-c", "1", "-W", "3", "1.1.1.1"]
     try:
         out = _run(cmd, timeout=6).stdout
-        # Matches "time=1.2 ms" (macOS/Linux), "time=1ms" and "time<1ms" (Windows).
+        if IS_WINDOWS:
+            # "time=12ms TTL=55" is translated ("Zeit=12ms", "temps=12 ms"...); only
+            # TTL is not, so anchor on the value right before it.
+            m = re.search(r"[=<]\s*(\d+)\s*[^\s=<]{0,6}\s+TTL=", out)
+            return float(m.group(1)) if m else None
+        # Matches "time=1.2 ms" (macOS/Linux).
         m = re.search(r"time[=<]([\d.]+)", out)
         return round(float(m.group(1)), 1) if m else None
     except Exception:
@@ -349,6 +362,8 @@ def _ai_fleet(procs=None):
 def _top_proc(procs=None):
     best = ("", 0.0, 0)
     for p in _table(procs):
+        if p.get("pid") == 0 and p["name"] == "System Idle Process":
+            continue   # Windows: its "CPU" is the idle time -- an idle PC raised "runaway process"
         cpu = p["cpu"]
         if cpu > best[1]:
             best = ((p["name"] or "?")[:24], cpu, p["rss"] // (1024 * 1024))
@@ -383,23 +398,55 @@ def _astate_lock_path() -> Path:
     return ASTATE.with_name("sentinel.state.lock")
 
 
+def _try_lock(fh):
+    """Take an exclusive lock without waiting, or raise BlockingIOError /
+    PermissionError: flock on POSIX, one locked byte (msvcrt) on Windows."""
+    try:
+        import fcntl
+    except ImportError:
+        import msvcrt
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        return
+    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock(fh):
+    try:
+        import fcntl
+    except ImportError:
+        import msvcrt
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def _replace(tmp, dst):
+    """os.replace; on Windows it is refused while a reader has ``dst`` open, so
+    a console refreshing at that instant would lose the sample: retry briefly."""
+    for wait in (0.05, 0.1, 0.2, 0.4) if IS_WINDOWS else ():
+        try:
+            os.replace(tmp, dst)
+            return
+        except PermissionError:
+            time.sleep(wait)
+    os.replace(tmp, dst)
+
+
 class _AstateLock:
     def __init__(self, timeout: float = 60.0):
         self.timeout, self.fh = timeout, None
 
     def __enter__(self):
-        try:
-            import fcntl
-        except ImportError:        # Windows: no flock; the guard is off there
-            return self
         ASTATE.parent.mkdir(parents=True, exist_ok=True)
-        self.fh = open(_astate_lock_path(), "a")
+        self.fh = open(_astate_lock_path(), "a+b")
         deadline = time.monotonic() + self.timeout
         while True:
             try:
-                fcntl.flock(self.fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                _try_lock(self.fh)
                 return self
-            except BlockingIOError:
+            except (BlockingIOError, PermissionError):
                 if time.monotonic() >= deadline:
                     self.fh.close()
                     self.fh = None
@@ -409,8 +456,7 @@ class _AstateLock:
     def __exit__(self, *exc):
         if self.fh is not None:
             try:
-                import fcntl
-                fcntl.flock(self.fh.fileno(), fcntl.LOCK_UN)
+                _unlock(self.fh)
             finally:
                 self.fh.close()
                 self.fh = None
@@ -432,7 +478,7 @@ def _write_astate(d: dict):
             os.fsync(f.fileno())
         except OSError:
             pass
-    os.replace(tmp, ASTATE)
+    _replace(tmp, ASTATE)
 
 
 def _commit_astate(astate: dict):
@@ -535,7 +581,7 @@ def _trim_fleet(sessions, streaks, keep, idle_samples, force=False):
             try:
                 os.kill(s["pid"], signal.SIGTERM)
                 closed.append(s["pid"])
-            except (ProcessLookupError, PermissionError):
+            except OSError:   # gone or not ours (Windows: a plain OSError for a dead pid)
                 continue
     return closed
 
@@ -836,19 +882,22 @@ def run_sample():
     except Exception as e:
         fired.append(("error", f"guard skipped this sample: {e!r}"))
 
-    # ── Linux security audit, every security_every_s (read-only, as this user) ──
+    # ── Linux / Windows security audit, every security_every_s (read-only, as this user) ──
     sec = astate.get("_security") or {}
     try:
         every = aegis._int(cfg, "security_every_s", 21600)
-        if IS_LINUX and every and now - int(sec.get("at", 0)) >= every:
-            from . import linux_security
-            res = linux_security.audit(with_processes=False)
+        if (IS_LINUX or IS_WINDOWS) and every and now - int(sec.get("at", 0)) >= every:
+            if IS_WINDOWS:
+                from . import windows_security as os_security
+            else:
+                from . import linux_security as os_security
+            res = os_security.audit(with_processes=False)
             fails = sorted(c["name"] for c in res["checks"] if c["status"] == "fail")
             new_fails = [n for n in fails if n not in (sec.get("fails") or [])]
             sec = {"at": now, "score": res["score"], "coverage": res["coverage"], "fails": fails,
                    "warns": sorted(c["name"] for c in res["checks"] if c["status"] == "warn")}
             astate["_security"] = sec
-            low = res["score"] < aegis._int(cfg, "security_alert_below", 60)
+            low = res["score"] is not None and res["score"] < aegis._int(cfg, "security_alert_below", 60)
             if new_fails or (low and now - astate.get("security", 0) >= 86400):
                 astate["security"] = now
                 msg = (f"Security score {res['score']}/100" +
@@ -865,7 +914,7 @@ def run_sample():
         fired.append(("error", f"state not saved this sample: {e!r}"))
     _write_status(rec, gsum, sec, fired, now)
     if fired:
-        with open(ALERTS_LOG, "a") as f:
+        with open(ALERTS_LOG, "a", encoding="utf-8") as f:
             for key, msg in fired:
                 f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(now))}  {key}: {msg}\n")
 
@@ -901,7 +950,7 @@ def _write_status(rec: dict, gsum, sec: dict, fired: list, now: int):
         dst = _status_path()
         tmp = dst.with_suffix(".tmp")
         tmp.write_text(json.dumps(snap, default=str))
-        os.replace(tmp, dst)
+        _replace(tmp, dst)
     except Exception:
         pass
 
@@ -1200,7 +1249,7 @@ def _scheduler_has(label: str) -> bool:
             out = _run(["launchctl", "list"]).stdout
             return label in out
         if IS_WINDOWS:
-            r = _run(["schtasks", "/query", "/tn", _TASK_NAME])
+            r = _run([system_exe("schtasks.exe"), "/query", "/tn", _TASK_NAME])
             return r.returncode == 0
         if label == MONITOR_LABEL and _systemd_user_ok():
             r = _run(["systemctl", "--user", "is-active", f"{SYSTEMD_UNIT}.timer"])
@@ -1430,6 +1479,9 @@ def _sample_cmd() -> list[str]:
     that fails every minute while --resume reports success."""
     if VENV_PY.exists() and MACMON_PY.exists():
         return [str(VENV_PY), str(MACMON_PY), "sentinel", "--sample"]
+    if IS_WINDOWS and not getattr(sys, "frozen", False) and MACMON_PY.exists():
+        # pip / pipx / uv: this interpreter has a windowless twin, aegis.exe has not
+        return [sys.executable, str(MACMON_PY), "sentinel", "--sample"]
     exe = find_macmon()
     if exe:
         return [exe, "sentinel", "--sample"]
@@ -1449,7 +1501,69 @@ def _prefer_pythonw(cmd: list[str]) -> list[str]:
         pyw = os.path.join(os.path.dirname(exe), "pythonw.exe")
         if os.path.isfile(pyw):
             return [pyw] + cmd[1:]
+    if os.path.basename(exe).lower() in ("aegis.exe", "macmon.exe"):
+        # the console launcher of a venv flashes too: run the module it starts
+        pyw = os.path.join(os.path.dirname(exe), "pythonw.exe")
+        if os.path.isfile(pyw):
+            return [pyw, "-m", "macmon"] + cmd[1:]
     return cmd
+
+
+def _task_xml(cmd: list[str], user: str = "") -> str:
+    """The Task Scheduler definition of the sampler.
+
+    XML rather than ``/sc minute``: a task created with plain switches keeps the
+    defaults "start only on AC power" and "stop when switching to battery" (a
+    laptop on battery was never monitored) and caps the command at 261 characters."""
+    who = f"<UserId>{_xml_escape(user)}</UserId>" if user else ""
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <TimeTrigger>
+      <Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition>
+      <StartBoundary>2020-01-01T00:00:00</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">{who}<LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <Enabled>true</Enabled>
+    <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{_xml_escape(cmd[0])}</Command>
+      <Arguments>{_xml_escape(subprocess.list2cmdline(cmd[1:]))}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"""
+
+
+def _schtasks_install(cmd: list[str]) -> tuple[bool, str]:
+    schtasks = system_exe("schtasks.exe")
+    domain, name = os.environ.get("USERDOMAIN", ""), os.environ.get("USERNAME", "")
+    user = f"{domain}\\{name}" if domain and name else name
+    MACMON_DIR.mkdir(exist_ok=True)
+    xml = MACMON_DIR / f".sentinel-task.{os.getpid()}.xml"
+    try:
+        xml.write_text(_task_xml(cmd, user), encoding="utf-16")   # with a BOM, as schtasks expects
+        r = _run([schtasks, "/create", "/tn", _TASK_NAME, "/xml", str(xml), "/f"])
+    finally:
+        xml.unlink(missing_ok=True)
+    if r.returncode == 0:
+        return (True, "")
+    # A policy or an old build may refuse the XML: the plain form still samples (on AC power).
+    tr = subprocess.list2cmdline(cmd)
+    r2 = _run([schtasks, "/create", "/tn", _TASK_NAME, "/tr", tr, "/sc", "minute", "/mo", "1", "/f"])
+    return (r2.returncode == 0, "" if r2.returncode == 0 else (r2.stderr or r.stderr or "").strip())
 
 
 def _schedule_install() -> tuple[bool, str]:
@@ -1469,10 +1583,7 @@ def _schedule_install() -> tuple[bool, str]:
             r = _run(["launchctl", "bootstrap", f"gui/{uid}", str(plist_path)])
             return (r.returncode == 0, r.stderr.strip())
         if IS_WINDOWS:
-            tr = " ".join(f'"{c}"' for c in _prefer_pythonw(cmd))
-            r = _run(["schtasks", "/create", "/tn", _TASK_NAME, "/tr", tr,
-                      "/sc", "minute", "/mo", "1", "/f"])
-            return (r.returncode == 0, r.stderr.strip())
+            return _schtasks_install(_prefer_pythonw(cmd))
         # Linux: a systemd --user timer when a user manager is reachable
         if _systemd_user_ok():
             return _systemd_install(cmd)
@@ -1494,7 +1605,7 @@ def _schedule_remove():
             _run(["launchctl", "bootout", f"gui/{os.getuid()}/{MONITOR_LABEL}"])
             (Path.home() / f"Library/LaunchAgents/{MONITOR_LABEL}.plist").unlink(missing_ok=True)
         elif IS_WINDOWS:
-            _run(["schtasks", "/delete", "/tn", _TASK_NAME, "/f"])
+            _run([system_exe("schtasks.exe"), "/delete", "/tn", _TASK_NAME, "/f"])
         else:
             if _systemd_user_ok():
                 _systemd_remove()
@@ -1556,7 +1667,7 @@ def force_clean():
 def _write_conf(updates: dict):
     cfg = {}
     try:
-        cfg = json.loads(CONF.read_text())
+        cfg = json.loads(CONF.read_text(encoding="utf-8-sig"))
     except Exception:
         pass
     cfg.update(updates)

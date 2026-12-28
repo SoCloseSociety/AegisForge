@@ -13,6 +13,7 @@ from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
+from .platform_compat import is_junction, prune_junctions
 from .utils import console, dir_size, format_size, get_db
 
 # Mount points a full-disk walk (`disk`, `bigfiles`, the app's Disk view) must
@@ -107,6 +108,7 @@ def _scan_big_files(base: Path, min_bytes: int, file_type: str = None, older: in
         # Skip system directories (by name) and the dangerous mount points (by path)
         dirs[:] = [d for d in dirs if d not in skip_dirs and not d.startswith(".Spotlight")
                    and os.path.join(root, d) not in skip_abs]
+        prune_junctions(root, dirs)
         for fname in files:
             fpath = Path(root) / fname
             if fpath.is_symlink():
@@ -226,6 +228,7 @@ def _size_and_count(path: Path, skip_paths: set[str]) -> tuple[int, int]:
     try:
         for root, dirs, files in os.walk(path):
             dirs[:] = [d for d in dirs if os.path.join(root, d) not in skip_paths]
+            prune_junctions(root, dirs)
             for fname in files:
                 try:
                     st = os.lstat(os.path.join(root, fname))
@@ -261,7 +264,7 @@ def _disk_entries(base: Path) -> list[dict]:
 
     entries = []
     for d in base.iterdir():
-        if d.is_symlink() or str(d) in skip_paths:
+        if d.is_symlink() or is_junction(d) or str(d) in skip_paths:
             continue
         try:
             if d.is_dir():

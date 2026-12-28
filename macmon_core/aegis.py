@@ -55,6 +55,7 @@ from dataclasses import dataclass
 import psutil
 from rich.theme import Theme
 
+from .platform_compat import IS_WINDOWS
 from .processes import _is_protected_target
 from .utils import categorize_process
 
@@ -321,6 +322,7 @@ _NEVER_TOUCH_NAME_PREFIX = ("code helper", "visual studio code", "code -", "elec
                             "zed", "xcode", "terminal", "iterm", "ghostty", "warp", "alacritty", "kitty")
 # System binaries: never automation, never a leak.
 _SYSTEM_EXE_PREFIX = ("/system/", "/usr/libexec/", "/usr/sbin/", "/sbin/", "/library/apple/", "/system/volumes/preboot/")
+_WINDOWS_DIR = (os.environ.get("SystemRoot") or "C:\\Windows").rstrip("\\").lower() + "\\"
 # The user's apps -- EXCEPT a browser binary running --headless, which is an
 # automation instance (puppeteer/playwright with channel=chrome), not an app
 # the user is looking at.
@@ -421,7 +423,7 @@ def never_touch(p: dict):
         if pref in hay:
             return f"protected (~/{_home_protected_name(pref)})"
     exe_l = (p.get("exe") or "").lower()
-    if exe_l.startswith(_SYSTEM_EXE_PREFIX):
+    if exe_l.startswith(_SYSTEM_EXE_PREFIX) or (IS_WINDOWS and exe_l.startswith(_WINDOWS_DIR)):
         return "system path"
     fam = family_of(p)
     if exe_l.startswith(_USER_APP_PREFIX) and fam != "headless":

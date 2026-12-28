@@ -5,11 +5,14 @@ import os
 import sqlite3
 import stat
 import subprocess
+import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from rich.console import Console
 from rich.prompt import Confirm
+
+from .platform_compat import no_window, prune_junctions
 
 MACMON_DIR = Path.home() / ".macmon"
 CONFIG_PATH = MACMON_DIR / "config.toml"
@@ -17,6 +20,21 @@ DB_PATH = MACMON_DIR / "macmon.db"
 LOG_PATH = MACMON_DIR / "macmon.log"
 REPORTS_DIR = MACMON_DIR / "reports"
 
+
+def _tolerant_stdio():
+    """Windows: stdout redirected to a file or a pipe is encoded in the ANSI code
+    page, which has no sparkline blocks, bullets or emoji. Replace what it cannot
+    encode instead of dying on UnicodeEncodeError."""
+    if os.name != "nt":
+        return
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError, OSError):   # None under pythonw, or a wrapped stream
+            pass
+
+
+_tolerant_stdio()
 console = Console()
 err_console = Console(stderr=True)
 
@@ -32,7 +50,7 @@ def get_logger(name: str = "macmon") -> logging.Logger:
     if not logger.handlers:
         logger.setLevel(logging.DEBUG)
         handler = RotatingFileHandler(
-            LOG_PATH, maxBytes=10 * 1024 * 1024, backupCount=5
+            LOG_PATH, maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8"
         )
         handler.setFormatter(
             logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -179,8 +197,10 @@ def run_cmd(cmd: list[str], sudo: bool = False, timeout: int = 30) -> tuple[str,
     (see ``_sudo_argv``). rc -1 = timed out, -2 = executable not found."""
     cmd = _sudo_argv(cmd, sudo)
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                                stdin=subprocess.DEVNULL)
+        # errors="replace": Windows tools answer in the OEM code page, and one byte
+        # the ANSI one lacks (a German "ue") raised out of the reader thread.
+        result = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=timeout,
+                                stdin=subprocess.DEVNULL, **no_window())
         return result.stdout, result.stderr, result.returncode
     except subprocess.TimeoutExpired:
         return "", "Command timed out", -1
@@ -243,7 +263,8 @@ def dir_size(path: Path) -> int:
     total = 0
     seen_links: set[tuple[int, int]] = set()  # count hardlinked files once
     try:
-        for root, _dirs, files in os.walk(path):
+        for root, dirs, files in os.walk(path):
+            prune_junctions(root, dirs)
             for fname in files:
                 try:
                     st = os.lstat(os.path.join(root, fname))
@@ -299,7 +320,7 @@ SHORT_KEYWORDS = {"go", "bun", "arc", "npm", "zed", "code", "node", "make"}
 
 
 def categorize_process(name: str) -> str:
-    name_lower = name.lower()
+    name_lower = name.lower().removesuffix(".exe")   # Windows: "Code.exe", "node.exe"
     for category, keywords in get_process_categories().items():
         for kw in keywords:
             if kw in SHORT_KEYWORDS:

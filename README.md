@@ -70,7 +70,7 @@ On other platforms, macOS-only commands degrade gracefully with a clear
 
 This is not a claim -- it is enforced. [CI](.github/workflows/ci.yml) runs on
 **macOS, Ubuntu and Windows** (Python 3.11 and 3.13) on every push: it imports
-all 21 modules, smoke-tests the portable commands, and asserts that every
+every module, smoke-tests the portable commands, and asserts that every
 macOS-only command exits cleanly with a "requires macOS" notice off-mac.
 
 | Feature | macOS | Windows | Linux |
@@ -81,18 +81,23 @@ macOS-only command exits cleanly with a "requires macOS" notice off-mac.
 | `gc` (node_modules, venvs, docker, caches) <sup>2</sup> | ✅ | ✅ | ✅ |
 | `network` / `flush-dns` | ✅ | ✅ | ✅ |
 | `docker` management | ✅ | ✅ | ✅ |
-| `health` score | ✅ | ✅ (core checks) | ✅ (core checks) |
-| **`sentinel`** monitor + auto-remediation | ✅ | ✅ (schtasks) | ✅ (systemd --user timer, cron fallback) |
+| `health` score | ✅ | ✅ (core checks, pending restart, drive health, all fixed drives) | ✅ (core checks) |
+| **`sentinel`** monitor + auto-remediation | ✅ | ✅ (Task Scheduler) | ✅ (systemd --user timer, cron fallback) |
 | **`guard`** safe autonomous remediation <sup>3</sup> | opt-in | opt-in | ✅ (dry-run by default) |
 | Live `dashboard` (TUI) | ✅ | ✅ | ✅ |
 | `security` (pf, SIP, FileVault, Gatekeeper) | ✅ | -- | -- |
 | `security` (nftables/ufw, listening ports, SSH, AppArmor, updates, LUKS, failed logins, sudoers, PATH, Secure Boot, fail2ban) <sup>4</sup> | -- | -- | ✅ |
+| `security` (Defender or the active antivirus, firewall profiles, BitLocker, UAC, Windows Update + pending restart, Remote Desktop, SMBv1, listening ports, Secure Boot, startup items) <sup>5</sup> | -- | ✅ | -- |
 | `startup` (systemd units + XDG autostart) / `uninstall` (apt, flatpak, pipx, pip --user) / `auto` | ✅ | -- | ✅ |
+| `startup` (Run keys, startup folders, scheduled tasks) / `uninstall` (installed programs, vendor uninstaller) / `auto` <sup>5</sup> | -- | ✅ | -- |
 | `privacy` / `focus` | ✅ | -- | -- |
 
 <sup>1</sup> Core paths only (temp, caches, logs, dev caches) route through the
-cross-platform layer. `clean --browsers` still uses macOS browser-profile paths
-(`~/Library/...`), so it finds nothing on Windows/Linux today.
+cross-platform layer. `clean --browsers` uses macOS browser-profile paths, so it finds
+nothing on Linux today. On Windows it empties the caches of closed browsers only (Chrome,
+Edge, Brave, Vivaldi, Chromium, Opera, Firefox), never cookies or logins; crash dumps are
+cleaned too. Everything goes to the Recycle Bin, and a file on a network or removable
+drive, which has none, is skipped instead of being deleted for good.
 
 <sup>2</sup> Core scanning (node_modules, venvs, `__pycache__`, Docker, npm /
 pnpm / yarn / bun) is cross-platform, and the pip cache is resolved per OS
@@ -116,6 +121,12 @@ which undo first) reverts every change it can and reports, and keeps, any it can
 so (N/A) instead of guessing. `--apply` (root) only runs the low-risk fixes
 (unattended upgrades, `chmod o-w` on PATH directories, sudoers file modes):
 SSH and firewall changes are never automatic.
+
+<sup>5</sup> Read-only: on Windows `aegis security` never changes a setting. A check that
+cannot be read shows as N/A and is left out of the score. `startup --disable` sets the same
+per-user flag as Task Manager (`--enable` puts it back); machine-wide items and scheduled
+tasks are listed, never changed. `uninstall` always asks before it starts the vendor's own
+uninstaller, even with `--yes`, and only lists leftover data folders.
 
 On Windows/Linux install with `uvx` / `pipx` / `pip` (see [Installation](#installation)),
 or clone + `pip install -r requirements.txt` and run `python macmon.py` (the
@@ -691,6 +702,8 @@ assets/webui/            the app page (index.html, app.css = the design system, 
   disk.py                Disk analyzer & big file finder
   network.py             Network monitor
   config.py              TOML config manager
+  windows_security.py    Windows security audit (registry first, PowerShell with a timeout)
+  windows_system.py      Windows startup items, installed programs, health rows, cache folders
   platform_compat.py     Cross-platform layer (macOS / Windows / Linux paths, require_os)
   utils.py               Shared utilities, SQLite DB, logging
 ```

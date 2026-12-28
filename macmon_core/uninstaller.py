@@ -45,13 +45,17 @@ def run_uninstaller(
     permanent: bool = False,
     force_yes: bool = False,
 ):
-    from .platform_compat import IS_LINUX
+    from .platform_compat import IS_LINUX, IS_WINDOWS
     if IS_LINUX:
         from . import linux_system
         linux_system.run_uninstaller(app_name=app_name, scan_only=scan_only, list_apps=list_apps,
                                      permanent=permanent, force_yes=force_yes)
         return
-    msg = require_os("macOS", "Linux")
+    if IS_WINDOWS:
+        from . import windows_system
+        windows_system.run_uninstaller(app_name=app_name, scan_only=scan_only, list_apps=list_apps)
+        return
+    msg = require_os("macOS", "Linux", "Windows")
     if msg:
         console.print(f"[yellow]{msg}[/]")
         return

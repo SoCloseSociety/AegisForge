@@ -11,6 +11,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
 from .config import load_config
+from .platform_compat import prune_junctions, trash_refusal
 from .utils import (
     confirm_action,
     console,
@@ -49,6 +50,10 @@ def _trash_or_rm(path: Path, permanent: bool = False) -> bool:
         except OSError:
             return False
         return not path.exists()
+    why = trash_refusal(path)
+    if why:   # Windows would delete it for good and call it a success
+        console.print(f"[yellow]Skipped ({why}): {path}[/]")
+        return False
     if send2trash:
         try:
             send2trash(str(path))
@@ -355,6 +360,7 @@ def _find_stale_node_modules(stale_days: int) -> dict:
             continue
         try:
             for root, dirs, _files in os.walk(base):
+                prune_junctions(root, dirs)
                 if ".git" in dirs:
                     dirs.remove(".git")
                 if "node_modules" not in dirs:
@@ -400,6 +406,7 @@ def _find_stale_venvs(stale_days: int) -> dict:
             continue
         try:
             for root, dirs, _files in os.walk(base):
+                prune_junctions(root, dirs)
                 project = Path(root)
                 for name in list(dirs):
                     if name in (".git", "node_modules"):
@@ -413,7 +420,7 @@ def _find_stale_venvs(stale_days: int) -> dict:
                         continue
                     dirs.remove(name)  # Don't descend into matched venvs
                     # Stale only if ALL activity signals are older than cutoff
-                    signals = [project / m for m in project_markers] + [d / "bin"]
+                    signals = [project / m for m in project_markers] + [d / "bin", d / "Scripts"]
                     latest = _latest_mtime(signals)
                     if 0 < latest < cutoff:
                         s = dir_size(d)
