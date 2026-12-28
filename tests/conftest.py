@@ -3,6 +3,7 @@
 Allows `import macmon_core.X` and `import macmon` to resolve regardless of the
 directory pytest is invoked from (macOS, Linux, Windows CI runners alike).
 """
+import os
 import sys
 from pathlib import Path
 
@@ -28,3 +29,13 @@ def _hermetic_linux_sampler(monkeypatch):
     monkeypatch.setattr(sentinel, "CONF", Path("/nonexistent/aegis-user.json"))
     real_show = notices.show
     monkeypatch.setattr(notices, "show", lambda n, os_name=None, run=None: real_show(n, os_name, run) if run else False)
+
+
+def pytest_terminal_summary(terminalreporter):
+    """On GitHub, show each failure on the run's page: reading the log needs an account."""
+    if not os.environ.get("GITHUB_ACTIONS"):
+        return
+    bad = terminalreporter.stats.get("failed", []) + terminalreporter.stats.get("error", [])
+    for n in range(0, len(bad), max(1, -(-len(bad) // 9))):          # at most ten notes are kept per step
+        text = "\n\n".join(f"{r.nodeid}\n{str(r.longrepr)[-700:]}" for r in bad[n:n + max(1, -(-len(bad) // 9))])
+        terminalreporter.write_line("::error title=pytest::" + text.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))

@@ -16,6 +16,7 @@ NATIVE = [
     ["uninstall", "--list"],
     ["auto", "--status"],
     ["guard", "--status"],
+    ["privacy", "--scan"],
 ]
 MACOS_ONLY = [
     ["security", "--scan"],
