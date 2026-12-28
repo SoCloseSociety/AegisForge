@@ -169,3 +169,11 @@ def test_sentinel_passes_the_page_to_the_desktop(tmp_path, monkeypatch):
                                                     "notify_cmd": [str(tool), "{title}", "{body}", "{urgency}"]})
     sentinel._notify(f"{T}: low disk", "9 GB free -- run 'aegis sentinel --force-clean'.")
     assert out.read_text() == "The disk is filling up|9 GB left. Free some space with Clean.|normal|app --page clean|"
+
+
+def test_the_same_setting_decides_the_page_language(monkeypatch):
+    from macmon_core import app_webui
+    monkeypatch.setattr(sentinel, "_conf", lambda: {"notify_lang": "fr"})
+    assert '<html lang="fr" data-lang="fr">' in app_webui.page_html()
+    monkeypatch.setattr(sentinel, "_conf", lambda: {"notify_lang": '"><script>'})
+    assert '<html lang="en">' in app_webui.page_html()

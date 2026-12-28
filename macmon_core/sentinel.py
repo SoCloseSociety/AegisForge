@@ -148,6 +148,7 @@ DEFAULTS = {
     # template, placeholders {title} {body} {urgency}; env added from notify_env.
     "notify_cmd": [],
     "notify_env": {},
+    "notify_lang": "",        # "fr" / "en" for the notifications and the page; "" = follow the system
     # ── Linux security audit inside the sampler (read-only, as this user) ──
     "security_every_s": 21600,  # re-run the audit every 6 h (0 = never)
     "security_alert_below": 60, # notify when the score drops under this

@@ -488,7 +488,7 @@ const RAW = ".raw, .name, .mono, .path, .notes, .alert-raw, .cell-raw, code, kbd
 const i18n = (() => {
   let saved = null;
   try { saved = localStorage.getItem("af.lang"); } catch (e) { /* private mode */ }
-  const lang = saved === "fr" || saved === "en" ? saved : (navigator.language || "en").toLowerCase().startsWith("fr") ? "fr" : "en";
+  const lang = saved === "fr" || saved === "en" ? saved : (document.documentElement.dataset.lang || navigator.language || "en").toLowerCase().startsWith("fr") ? "fr" : "en";
   const map = new Map(I18N_PAIRS.map(([en, fr]) => lang === "fr" ? [en, fr] : [fr, en]));
   // French numbers: 31.6 GB -> 31,6 Go (a lone number next to its unit included)
   const units = (t) => t === "GB" ? "Go" : /^\d+\.\d+$/.test(t) ? t.replace(".", ",")

@@ -409,9 +409,20 @@ def fetch_site_allowed(sec_fetch_site) -> bool:
     return v in ("", "same-origin", "none")
 
 
+def _with_lang(html: str) -> str:
+    """``notify_lang`` (sentinel.conf or the machine policy) also decides the page's language: a
+    desktop can speak French on a system whose locale is English. Without it the browser decides."""
+    try:
+        from .sentinel import _conf
+        lang = str(_conf().get("notify_lang") or "").lower()[:2]
+    except Exception:
+        lang = ""
+    return html.replace('<html lang="en">', f'<html lang="{lang}" data-lang="{lang}">', 1) if lang in ("fr", "en") else html
+
+
 def page_html() -> str:
     """The app page (index.html) as text -- what ``/`` serves."""
-    return (WEBUI_DIR / "index.html").read_text(encoding="utf-8")
+    return _with_lang((WEBUI_DIR / "index.html").read_text(encoding="utf-8"))
 
 
 def _read_static(name: str) -> bytes | None:
@@ -478,6 +489,8 @@ class _Handler(BaseHTTPRequestHandler):
         if path in _STATIC:
             name, ctype = _STATIC[path]
             body = _read_static(name)
+            if name == "index.html" and body is not None:
+                body = _with_lang(body.decode("utf-8")).encode("utf-8")
             if body is None:
                 self._send(500, b"app page missing (assets/webui)", "text/plain")
             else:
