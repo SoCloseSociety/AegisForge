@@ -74,6 +74,7 @@ ANSWERS = {(0, "declare"): 0, (10, "non-declare"): 1}
 ASK_FULL, ASK_RAM = 5.0, 0.10       # from here the questions are put, before any pause is needed
 FRESH_S, STALE_S = 10, 30
 JUDGE_MAX = 4                       # groups asked about per step: a step must stay short
+CLOCK_S = 60                        # two programs reading the same clock may differ by a slow step, not more
 OOM_ADJ = 600
 STRAIN = 5.0                        # stall share from which the clean-up starts, before any pause
 RELIEF_S = 600
@@ -114,8 +115,10 @@ class Host:
         """The groups the other tool holds right now."""
         try:
             rows = json.loads(self.read(self.peer))["en_pause"] if self.peer else []
-            return {str(g["groupe"]) for g in rows if float(g["jusqu_a"]) > now}
-        except (ValueError, KeyError, TypeError):
+            # held since a date still to come: written before the clock went back, worth nothing
+            return {str(g["groupe"]) for g in rows
+                    if float(g["jusqu_a"]) > now and float(g.get("depuis") or 0) <= now + CLOCK_S}
+        except (ValueError, KeyError, TypeError, AttributeError):
             return set()
 
     def read(self, path: str) -> str:
@@ -205,6 +208,14 @@ class Host:
 
     def freeze(self, unit: str) -> bool:
         return self._freezer(unit, "1")
+
+    def paused(self, unit: str) -> bool:
+        """Is the group frozen already, by anyone?"""
+        try:
+            with open(os.path.join(self.group(unit), "cgroup.freeze"), encoding="utf-8") as fh:
+                return fh.read().strip() == "1"
+        except OSError:
+            return False
 
     def thaw(self, unit: str) -> bool:
         """True when the group runs again, or no longer exists."""
@@ -320,7 +331,7 @@ class Regulator:
     def _ask(self, can: list[str], weight, now: float):
         """Put the question for the biggest groups, before the answers are too old to serve at the next step."""
         for u in sorted(can, key=weight, reverse=True)[:JUDGE_MAX]:
-            if u in self.known and now - self.known[u][1] < FRESH_S - TICK_S:
+            if u in self.known and 0 <= now - self.known[u][1] < FRESH_S - TICK_S:
                 continue
             v = self.h.verdict(u)
             if v is not None:               # no answer: the last one keeps ageing
@@ -335,7 +346,7 @@ class Regulator:
         said = {}
         for u in can[:JUDGE_MAX]:
             v, at = self.known.get(u, (None, 0))
-            if v is not None and now - at < (STALE_S if last else FRESH_S):
+            if v is not None and 0 <= now - at < (STALE_S if last else FRESH_S):
                 said.setdefault(v, u)
         if 0 in said:
             return said[0]
@@ -354,7 +365,22 @@ class Regulator:
                 self._say("unstick", now, dead=dead, reporter=reporter)
                 self._tell("unstick", "Freed a frozen application", "normal", now)
 
+    def _clock_went_back(self, now: float):
+        """Every date kept so far is in the future: none may hold a pause, a rest or a notice."""
+        self.known.clear()
+        self.dire = self.since = None
+        for kept in (self.thawed, self.sent):
+            for k, t in kept.items():
+                kept[k] = min(t, now)
+
+    def _others(self, unit: str) -> bool:
+        """Frozen, and not by us: whoever did it resumes it."""
+        seen = getattr(self.h, "paused", None)
+        return bool(seen) and unit not in self.frozen and seen(unit)
+
     def step(self, now: float, hz: int = 100):
+        if self.last and now < self.last:
+            self._clock_went_back(now)
         try:
             self.unstick(now)
         except OSError as e:
@@ -413,13 +439,16 @@ class Regulator:
         if (stalled or m["full"] >= STRAIN) and self._due("relief", RELIEF_S, now) and self.h.relief():
             self._say("relief", now, full=m["full"], ram=round(m["ram"], 3), swap=round(m["swap"], 3))
         for u, t in list(self.frozen.items()):
-            if now - t >= PAUSE_MAX_S and u not in theirs:      # theirs too: they resume it, or we do when their time is up
+            if now < t:                         # a pause of the future would never end
+                self.resume(u, now, "the clock went back")
+            elif now - t >= PAUSE_MAX_S and u not in theirs:    # theirs too: they resume it, or we do when their time is up
                 self.resume(u, now, "time limit")
         self.known = {u: k for u, k in self.known.items() if u in units}
         if stalled or (judge and (m["full"] >= ASK_FULL or m["ram"] < ASK_RAM)):
             running = sorted((u for u in units if u not in self.frozen), key=self.first.get)
             can = [u for u in running[1:] if u not in theirs and now - self.thawed.get(u, -1e9) >= COOLDOWN_S
-                   and not any(procs[p]["name"] in NO_PAUSE for p in units[u]) and movable(units[u], procs)]
+                   and not any(procs[p]["name"] in NO_PAUSE for p in units[u]) and movable(units[u], procs)
+                   and not self._others(u)]
 
             def weight(u):
                 return sum(procs[p]["rss"] for p in units[u])
@@ -427,6 +456,9 @@ class Regulator:
                 self._ask(can, weight, now)
         if stalled:
             u = self._choose(can, weight, m, now)
+            if u and self._others(u):           # frozen by someone else while the judge was answering
+                self.forced.discard(u)
+                u = None
             if u:
                 self.frozen[u] = now
                 self.save(self.frozen)          # recorded BEFORE the freeze: a crash still ends in a resume

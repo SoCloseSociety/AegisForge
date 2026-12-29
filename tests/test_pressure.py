@@ -641,3 +641,84 @@ def test_almost_no_memory_is_enough_even_with_free_swap_and_no_stall_yet():
     h = two(mem={"full": 0.0, "ram": .029, "swap": .9})          # no judge: as before
     pr.Regulator(h).step(1000.0)
     assert h.did("freeze") == []
+
+
+def test_a_group_someone_else_froze_is_neither_paused_nor_resumed():
+    for judge in (True, False):
+        h = judged({"b.scope": 0, "c.scope": 0})
+        if not judge:
+            h.judge = h.peer = ""
+        h.paused = lambda u: u == "b.scope"              # and nothing readable says whose it is
+        reg = pr.Regulator(h)
+        t = run(reg, 3)
+        h.mem = OK
+        run(reg, 12, t)
+        assert h.did("freeze") == ["c.scope"] and h.did("thaw") == ["c.scope"] and "b.scope" not in h.asked
+
+
+def test_a_group_frozen_by_another_while_the_judge_answers_is_left_to_them():
+    h = judged({}, END, units=("b.scope",))
+    seen = []
+    h.paused = lambda u: bool(seen)
+    h.verdict = lambda u: seen.append(u) or 1
+    reg = pr.Regulator(h)
+    reg.step(1000.0)
+    assert seen and h.did("freeze") == [] and not reg.frozen and not reg.forced
+
+
+def test_our_own_pause_is_still_ours():
+    h = judged({"b.scope": 0}, units=("b.scope",))
+    h.paused = lambda u: "b.scope" in h.did("freeze")
+    reg = pr.Regulator(h)
+    t = run(reg, 2)
+    h.mem = OK
+    run(reg, 4, t)
+    assert h.did("freeze") == h.did("thaw") == ["b.scope"]
+
+
+def test_a_clock_that_goes_back_ends_the_pause_at_once():
+    h, log = two(), []
+    reg = pr.Regulator(h, log.append)
+    reg.step(100000.0)
+    reg.step(5000.0)
+    assert h.did("thaw") == ["b.scope"] and [e["why"] for e in log if e["kind"] == "resume"] == ["the clock went back"]
+    run(reg, 23, 5005.0)
+    assert h.did("freeze") == ["b.scope"]                # rests its two minutes, counted on the new clock
+    run(reg, 3, 5000.0 + pr.COOLDOWN_S)
+    assert h.did("freeze") == ["b.scope"] * 2
+
+
+def test_a_pause_of_the_future_found_at_start_ends_too():
+    h = two(mem=OK)
+    pr.Regulator(h, frozen={"b.scope": 9e9}).step(1000.0)
+    assert h.did("thaw") == ["b.scope"]
+
+
+def test_answers_and_the_long_stall_do_not_survive_a_clock_that_goes_back():
+    h = judged({"b.scope": 1}, {**TIGHT, "full": 30.0}, units=("b.scope",))
+    reg = pr.Regulator(h)
+    run(reg, 5, 100000.0)
+    h.verdict = lambda u: None
+    h.mem = END
+    reg.step(99990.0)
+    assert not reg.known and h.did("freeze") == []
+    reg.known["b.scope"] = (1, 1e9)                      # whatever left it there
+    reg.step(99995.0)
+    assert h.did("freeze") == []
+
+
+def test_a_claim_of_the_future_is_worth_nothing(tmp_path):
+    (tmp_path / "s.json").write_text(
+        '{"en_pause": [{"groupe": "old.scope", "depuis": 9000, "jusqu_a": 9120}, {"groupe": "now.scope", "depuis": 102, "jusqu_a": 220}]}')
+    assert pr.Host(root=str(tmp_path), peer="/s.json").theirs(100) == {"now.scope"}
+
+
+def test_the_real_file_says_who_is_frozen(tmp_path):
+    h = pr.Host(root=str(tmp_path))
+    d = tmp_path / h.group("x.scope").removeprefix(str(tmp_path)).lstrip("/")
+    d.mkdir(parents=True)
+    f = d / "cgroup.freeze"
+    f.write_text("0\n")
+    assert not h.paused("x.scope") and not h.paused("absent.scope")
+    f.write_text("1\n")
+    assert h.paused("x.scope")
