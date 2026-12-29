@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `aegis gc` skips a cache that a running program uses (Linux).
 
 ### Fixed
+- The page used up to a whole processor core: endless animations repainted the window 60 times a second. An alert now moves three times and stays, and nothing moves in a window that is hidden, in the background or left alone for a minute.
 - `aegis gc` did not see the recent commits of a git worktree and could call its dependencies unused.
 - macOS: a full clean offered the cache of a browser that was open, alone or inside its parent folder. It is now left alone and reported, and a browser started after the scan is skipped.
 - Linux: a dated copy or a backup kept in `~/.cache` was offered as an unused cache.

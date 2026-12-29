@@ -875,13 +875,26 @@ async function optionalTabs() {
 }
 $("lang-seg").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) i18n.set(b.dataset.lang); });
 
+// Nothing moves in a window that is hidden, in the background, or left alone for a minute.
+const STILL_AFTER_MS = 60000;
+let stillTimer = 0;
+function setStill(on) { document.body.classList.toggle("is-still", on); }
+function awake() { clearTimeout(stillTimer); setStill(document.hidden || !document.hasFocus()); stillTimer = setTimeout(() => setStill(true), STILL_AFTER_MS); }
+["focus", "pointerdown", "keydown", "wheel"].forEach((e) => window.addEventListener(e, awake, { passive: true }));
+window.addEventListener("pointermove", () => { if (document.body.classList.contains("is-still")) awake(); }, { passive: true });
+window.addEventListener("blur", () => setStill(true));
+document.addEventListener("visibilitychange", () => (document.hidden ? setStill(true) : (awake(), tick())));
+
 (async function boot() {
+  awake();
   if (document.readyState === "loading") await new Promise((r) => document.addEventListener("DOMContentLoaded", r));   // machine.js, i18n.js
   document.querySelectorAll("#lang-seg button").forEach((b) => b.classList.toggle("is-active", b.dataset.lang === i18n.lang));
   show($("health"), h("div", { class: "ring skel-ring", "aria-hidden": "true" }), skeleton(5, "grow"));
   show($("findings"), skeleton(3)); show($("alerts"), skeleton(3));
   await pullHistory(); await tick();
-  setInterval(tick, 5000); setInterval(pullHistory, 30000);
+  let beat = 0;   // a hidden window asks nothing; one nobody uses asks three times less
+  setInterval(() => { beat++; if (!document.hidden && (!document.body.classList.contains("is-still") || beat % 3 === 0)) tick(); }, 5000);
+  setInterval(() => { if (!document.hidden) pullHistory(); }, 30000);
   let start = "overview"; try { start = localStorage.getItem("af.view") || "overview"; } catch (e) { /* private mode */ }
   // aegis-app --view <name> opens the window on a view (#web from a shield notification)
   const want = (location.hash || "").replace(/^#/, "");

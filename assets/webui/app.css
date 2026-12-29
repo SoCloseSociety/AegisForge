@@ -240,7 +240,7 @@ code { font-family: var(--font-mono); font-size: .92em; color: var(--text-2); ba
 .worst.sev-ok { color: var(--sev-ok); }  .worst.sev-info { color: var(--sev-info); }  .worst.sev-low { color: var(--sev-low); }
 .worst.sev-medium { color: var(--sev-medium); border-color: var(--tint-amber-line); background: var(--tint-amber); }
 .worst.sev-high { color: var(--sev-high); border-color: var(--tint-ember-line); background: var(--tint-ember); }
-.worst.sev-critical { color: var(--sev-critical); border-color: var(--tint-bad-line); background: var(--tint-bad); animation: pulse-ring 1.6s var(--ease-in-out) infinite; }
+.worst.sev-critical { color: var(--sev-critical); border-color: var(--tint-bad-line); background: var(--tint-bad); animation: pulse-ring 1.6s var(--ease-in-out) 3; }
 @keyframes pulse-ring { 0%, 100% { box-shadow: 0 0 0 0 var(--tint-bad-line); } 50% { box-shadow: 0 0 0 4px transparent; } }
 .chips { display: flex; flex-wrap: wrap; gap: var(--sp-2); flex: 1 1 0; min-width: 0; padding: 2px 0; }   /* wraps: a vital is never hidden behind the edge */
 .chips::-webkit-scrollbar { display: none; }
@@ -324,12 +324,12 @@ body.is-stale .vital .v { opacity: .7; }
 .errbox .msg b { color: var(--sev-critical); }
 .ro-banner { display: flex; align-items: center; gap: 10px; background: var(--tint-sky); border: 1px solid var(--tint-sky-line); color: var(--sky); border-radius: var(--r-sm); padding: 8px 12px; font-size: var(--fs-sm); }
 .skel { display: flex; flex-direction: column; gap: 8px; padding: 2px 0; }
-.skel i, .skel-line { display: block; height: 12px; border-radius: var(--r-xs); background: linear-gradient(90deg, var(--surface-2) 0%, var(--elev) 50%, var(--surface-2) 100%); background-size: 200% 100%; animation: shimmer 1.4s var(--ease-in-out) infinite; }
+.skel i, .skel-line { display: block; height: 12px; border-radius: var(--r-xs); background: linear-gradient(90deg, var(--surface-2) 0%, var(--elev) 50%, var(--surface-2) 100%); background-size: 200% 100%; animation: shimmer 2s steps(8) infinite; }
 .skel i:nth-child(2n) { width: 82%; }  .skel i:nth-child(3n) { width: 64%; }
 .skel-ring { border-radius: 50%; border: 7px solid var(--surface-2); background: none; box-sizing: border-box; }
 @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 .working { display: flex; align-items: center; gap: 8px; color: var(--text-2); padding: var(--sp-4) 0; }
-.spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px; flex: 0 0 14px; }
+.spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--border-strong); border-top-color: var(--accent); border-radius: 50%; animation: spin 1s steps(8) infinite; vertical-align: -2px; flex: 0 0 14px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 /* ── 7. Health ring + checks ───────────────────────────────────────────── */
@@ -636,7 +636,7 @@ body.is-stale .vital .v { opacity: .7; }
 .ws-shield .ico, .ws-shield svg { width: 32px; height: 32px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; }
 .ws-tone-ok { color: var(--sev-ok); background: var(--tint-ok); }
 .ws-tone-warn { color: var(--sev-medium); background: var(--tint-amber); }
-.ws-tone-fail { color: var(--sev-critical); background: var(--tint-bad); animation: ws-pulse 1.6s ease-in-out infinite; }
+.ws-tone-fail { color: var(--sev-critical); background: var(--tint-bad); animation: ws-pulse 1.6s ease-in-out 3; }
 @keyframes ws-pulse { 50% { transform: scale(1.06); } }
 @media (prefers-reduced-motion: reduce) { .ws-tone-fail { animation: none; } }
 .ws-reasons { margin-top: var(--sp-3); }
@@ -746,3 +746,11 @@ body[data-view="overview"] .age { margin-left: auto; }
 .ck-part b { color: var(--text); overflow-wrap: anywhere; }
 .ck-part.is-bad b { color: var(--sev-critical); }
 .sec-item .dt { overflow-wrap: anywhere; }
+
+/* Where the processor draws the page, one smooth endless animation repaints the
+   whole window 60 times a second (measured: a quarter of a core, up to 89 % on a
+   busy machine). So: an alert moves three times then stays, a wait advances by
+   steps, and nothing moves in a window nobody uses (app.js sets is-still). */
+body.is-still *, body.is-still *::before, body.is-still *::after { animation-play-state: paused !important; }
+/* the tabs an extension adds bring their own dot, after this sheet */
+.nav-item [class*="nav-dot"] { animation-iteration-count: 3 !important; }

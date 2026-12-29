@@ -224,3 +224,15 @@ class TestContract:
 
     def test_protected_rows_carry_the_badge(self):
         assert '"badge badge-protected"' in JS and 'ico("lock")' in JS and ".badge-protected" in CSS
+
+
+def test_no_endless_smooth_animation():
+    """Each one repaints the whole window 60 times a second where the processor draws it."""
+    import re
+    from pathlib import Path
+    web = Path(__file__).resolve().parent.parent / "assets/webui"
+    smooth = [m.group(0) for f in sorted(web.glob("*.css"))
+              for m in re.finditer(r"animation:[^;}]*\binfinite\b[^;}]*", f.read_text(encoding="utf-8"))
+              if "steps(" not in m.group(0)]
+    assert smooth == []
+    assert "body.is-still *" in (web / "app.css").read_text(encoding="utf-8")

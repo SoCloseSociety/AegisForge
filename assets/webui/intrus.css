@@ -9,7 +9,7 @@
 .dv-stale { color: var(--sev-medium); font-size: var(--fs-sm); margin-top: 4px; }
 .dv-radar { position: relative; width: 64px; height: 64px; flex: 0 0 64px; border-radius: 50%; border: 2px solid currentColor; opacity: .95; }
 .dv-radar::after { content: ""; position: absolute; left: 50%; top: 50%; width: 8px; height: 8px; margin: -4px; border-radius: 50%; background: currentColor; }
-.dv-radar i { position: absolute; inset: 0; border-radius: 50%; border: 2px solid currentColor; opacity: 0; animation: dv-ping 3s ease-out infinite; }
+.dv-radar i { position: absolute; inset: 0; border-radius: 50%; border: 2px solid currentColor; opacity: 0; animation: dv-ping 3s steps(12) infinite; }
 .dv-radar i:nth-child(2) { animation-delay: 1s; }  .dv-radar i:nth-child(3) { animation-delay: 2s; }
 @keyframes dv-ping { 0% { transform: scale(.2); opacity: .7; } 100% { transform: scale(1.15); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .dv-radar i { animation: none; } }
