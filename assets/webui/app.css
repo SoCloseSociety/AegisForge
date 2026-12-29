@@ -705,8 +705,9 @@ a.btn { text-decoration: none; }
 .alert-raw { font-family: var(--font-mono); font-size: var(--fs-sm); color: var(--muted); padding-top: 4px; }
 
 /* the home screen already shows the vitals: no need to repeat them on top */
-body[data-view="overview"] .chips { visibility: hidden; }
-.side-foot .seg { display: flex; }
+body[data-view="overview"] .chips { display: none; }
+body[data-view="overview"] .age { margin-left: auto; }
+@media (min-width: 861px) { .side-foot .seg { display: flex; } }      /* the icon rail has no room for it */
 .side-foot .seg button { flex: 1; }
 .card-head h2 { font-size: var(--fs-md); text-transform: none; letter-spacing: 0; color: var(--text); }
 @media (max-width: 980px) { .machine-row { grid-template-columns: minmax(0, 1fr); } }
@@ -716,3 +717,9 @@ body[data-view="overview"] .chips { visibility: hidden; }
 .fold > .sec-list { padding-top: var(--sp-3); }
 .raw { overflow-wrap: anywhere; }
 .two { align-items: start; }
+
+/* a status dot added by a desktop's own section sits on the icon's corner once the labels are gone */
+@media (max-width: 860px) {
+  .nav-item > [class*="-dot"] { position: absolute; top: 5px; right: 10px; margin: 0; }
+}
+@media (max-width: 420px) { .tabs { flex-wrap: wrap; } }
