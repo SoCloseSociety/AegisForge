@@ -461,6 +461,7 @@ const I18N_RULES = [
   [/^([A-Z][\w ]{2,20}?) (?:Cache|Caches|CachedData|Cached VSIX)$/, "$1 (cache)"],
   [/^(\d+) of (\d+) shown$/, "$1 sur $2 affichés"],
   [/^sample (\d+)(s|m|h|d) ago$/, (m, n, u) => `mesuré il y a ${n} ${{ s: "s", m: "min", h: "h", d: "j" }[u]}`],
+  [/^· (\d+)(s|m|h|d)$/, (m, n, u) => `· ${n} ${{ s: "s", m: "min", h: "h", d: "j" }[u]}`],
   [/^(\d+)(s|m|h|d) ago$/, (m, n, u) => `il y a ${n} ${{ s: "s", m: "min", h: "h", d: "j" }[u]}`],
   [/^show (\d+) more$/, "Voir plus ($1)"],
   [/^\+(\d+) more \(aegis health\)$/, "et $1 autres points"],

@@ -21,6 +21,7 @@ Rules, in order of importance:
 from __future__ import annotations
 
 import os
+import re
 import stat
 import time
 from pathlib import Path
@@ -47,11 +48,29 @@ def _data_root() -> Path:
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
 
 
+REMOTE_FS = frozenset({"cifs", "smb3", "smbfs", "nfs", "nfs4", "9p", "ceph", "glusterfs", "afs"})
+
+
 def last_use(st, now: float) -> float:
     """When the entry was last touched, from the stamps that can be believed.
     All of them in the future (clock put back) = "now": never old."""
     ok = [t for t in (st.st_mtime, st.st_ctime, st.st_atime) if t <= now + FUTURE_SLACK_S]
     return max(ok, default=now)
+
+
+def _remote_mounts(proc: str = "/proc") -> tuple:
+    """Mount points served by another machine or a user program (NAS, sshfs):
+    asking about a file there can take seconds, or never answer."""
+    out = []
+    try:
+        with open(f"{proc}/self/mounts", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                f = line.split()
+                if len(f) > 2 and (f[2] in REMOTE_FS or f[2].startswith("fuse")):
+                    out.append(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), f[1]).rstrip("/") + "/")
+    except OSError:
+        pass
+    return tuple(out)
 
 
 class OpenFiles:
@@ -65,6 +84,7 @@ class OpenFiles:
             pids = [d for d in os.listdir(proc) if d.isdigit()]
         except OSError:
             pids = []
+        remote = _remote_mounts(proc)
         for pid in pids:
             base = f"{proc}/{pid}"
             links = [f"{base}/cwd", f"{base}/exe", f"{base}/root"]
@@ -78,6 +98,8 @@ class OpenFiles:
                     if not target.startswith("/") or target == "/":
                         continue
                     self.paths.add(target)
+                    if remote and (target + "/").startswith(remote):
+                        continue              # the path is enough: nothing is cleaned there by inode
                     st = os.stat(ln)
                     self.inodes.add((st.st_dev, st.st_ino))
                 except OSError:

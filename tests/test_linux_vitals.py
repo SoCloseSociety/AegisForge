@@ -343,3 +343,24 @@ def test_health_names_volumes_and_inodes(monkeypatch):
     monkeypatch.setattr(health, "_get_last_clean_time", lambda: None)
     names = [c["name"] for c in health._run_all_checks()]
     assert names.count("Disk Free Space") == 1 and "Swap Usage" in names
+
+
+@posix
+def test_open_files_on_a_network_disk_are_never_asked_about(tmp_path, monkeypatch):
+    """A NAS that is slow or switched off froze the cleaner: one stat per file
+    another program holds open there."""
+    from macmon_core import linux_cleaner as lc
+    nas, local = tmp_path / "my nas", tmp_path / "local"
+    nas.mkdir()
+    local.mkdir()
+    (tmp_path / "proc/7/fd").mkdir(parents=True)
+    (tmp_path / "proc/self").mkdir()
+    (tmp_path / "proc/self/mounts").write_text(f"//srv/x {str(nas).replace(' ', chr(92) + '040')} cifs rw 0 0\n")
+    (tmp_path / "proc/7/fd/3").symlink_to(nas)
+    (tmp_path / "proc/7/fd/4").symlink_to(local)
+    asked, real = [], os.stat
+    monkeypatch.setattr(lc.os, "stat", lambda p, *a, **k: asked.append(str(p)) or real(p, *a, **k))
+    o = lc.OpenFiles(str(tmp_path / "proc"))
+    monkeypatch.undo()
+    assert [a[-1] for a in asked if "/7/fd/" in a] == ["4"]
+    assert o.holds(str(nas)) and o.holds(str(local))        # both still count as in use

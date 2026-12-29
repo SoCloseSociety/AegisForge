@@ -8,6 +8,7 @@
 # Usage:
 #   ./build_aegisforge.sh            # build dist/AegisForge.app
 #   ./build_aegisforge.sh --dmg      # also wrap it in a .dmg
+#   WITH_QT=1 ./build_aegisforge.sh  # also bundle the Qt fallback window (much bigger)
 #
 # Heavy build: on a memory-pressured Mac run `sudo purge` (or free RAM) first.
 set -euo pipefail
@@ -29,10 +30,17 @@ say "Ensuring build deps (rumps, pyobjc, pyinstaller) in $VENV"
 # on macOS it is the explicit `--collect-all webview` below (plus the pyobjc
 # hidden imports) that pulls the cocoa backend + WebKit bridge into the bundle.
 # hooks-contrib stays installed: harmless, and it covers other deps.
-# PySide6 is the PRIMARY (native Qt) face; pywebview + rumps/pyobjc are the macOS
-# fallbacks. PyInstaller's PySide6 hook bundles Qt + the cocoa platform plugin.
-"$PY" -m pip install -q --upgrade "PySide6>=6.6" "pywebview>=5" "rumps>=0.4" "pyobjc-framework-Cocoa>=10" \
-  pyinstaller pyinstaller-hooks-contrib >/dev/null
+# The app shows assets/webui in the system web view; rumps is the menu-bar fallback.
+# Qt (PySide6, hundreds of MB) is a fallback the system web view makes unnecessary.
+QT_ARGS=()
+if [ "${WITH_QT:-0}" = 1 ]; then
+  "$PY" -m pip install -q --upgrade "PySide6>=6.6" >/dev/null
+  QT_ARGS=(--collect-all PySide6 --collect-all shiboken6)
+else
+  QT_ARGS=(--exclude-module PySide6 --exclude-module shiboken6 --exclude-module macmon_core.app_native)
+fi
+"$PY" -m pip install -q --upgrade -r requirements.txt "pywebview>=5" "rumps>=0.4" "pyobjc-framework-Cocoa>=10" \
+  "pyobjc-framework-WebKit>=10" pyinstaller pyinstaller-hooks-contrib >/dev/null
 
 # 2. The icons (app + menu bar) are committed: scripts/make_icons.py makes them.
 
@@ -46,8 +54,7 @@ rm -rf "build/$APP_NAME" "dist/$APP_NAME.app"
   --icon "$ICNS" \
   --osx-bundle-identifier "$BUNDLE_ID" \
   --collect-submodules macmon_core \
-  --collect-all PySide6 \
-  --collect-all shiboken6 \
+  "${QT_ARGS[@]}" \
   --collect-all webview \
   --collect-all objc \
   --collect-all rumps \
@@ -59,13 +66,14 @@ rm -rf "build/$APP_NAME" "dist/$APP_NAME.app"
 APP="dist/$APP_NAME.app"
 [ -d "$APP" ] || { echo "build failed: $APP not produced"; exit 1; }
 
-# 3b. Slim the bundle. `--collect-all PySide6` pulls ALL of Qt (QtWebEngineCore
+# 3b. Slim the bundle (only with Qt inside). `--collect-all PySide6` pulls ALL of Qt (QtWebEngineCore
 # alone is ~285 MB, plus Qt3D / Quick / Qml / Multimedia / Charts / Designer, the
 # QML runtime, the Assistant/Designer/Linguist dev apps ...). A Qt WIDGETS app
 # imports none of it, so prune every framework, Python binding and plugin outside
 # a small keep-list -> ~650 MB down to ~185 MB. Keep QtCore/Gui/Widgets (+ DBus,
 # Svg, Network, PrintSupport, OpenGL) and the cocoa platform plugin. Done BEFORE
 # codesign so the signature covers the slimmed tree.
+if [ "${WITH_QT:-0}" = 1 ]; then
 say "Slimming PySide6 (dropping unused Qt modules: ~650 MB -> ~185 MB)"
 PS="$APP/Contents/Frameworks/PySide6"
 KEEP='QtCore|QtGui|QtWidgets|QtDBus|QtSvg|QtSvgWidgets|QtNetwork|QtPrintSupport|QtOpenGL|QtOpenGLWidgets'
@@ -82,6 +90,7 @@ for d in "$PS"/Qt/plugins/*; do
   bn="$(basename "$d")"
   echo "$bn" | grep -qE "^(platforms|styles|imageformats|iconengines|generic|platforminputcontexts)$" || rm -rf "$d"
 done
+fi
 
 # 4. A normal windowed app (Dock icon + a native pywebview window), like the
 # fleet's Sentinel -- NOT an LSUIElement menu-bar-only agent (that showed no

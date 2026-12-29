@@ -603,6 +603,18 @@ def open_in_browser(port: int) -> None:
         pass
 
 
+def _menu_labels() -> dict:
+    """The macOS menu bar in the user's language (pywebview's own is English)."""
+    from . import notices
+    if notices.language() != "fr":
+        return {}
+    return {"cocoa.menu." + k: v for k, v in {
+        "about": "À propos de", "services": "Services", "view": "Présentation", "edit": "Édition",
+        "hide": "Masquer", "hideOthers": "Masquer les autres", "showAll": "Tout afficher", "quit": "Quitter",
+        "fullscreen": "Plein écran", "cut": "Couper", "copy": "Copier", "paste": "Coller",
+        "selectAll": "Tout sélectionner"}.items()}
+
+
 def run_window(port_pref: int = DEFAULT_PORT, width: int = 1180, height: int = 780) -> bool:
     """Open the NATIVE app window (pywebview/WKWebView) rendering the local
     app -- the fleet Sentinel pattern: a real window, not a browser tab,
@@ -623,7 +635,9 @@ def run_window(port_pref: int = DEFAULT_PORT, width: int = 1180, height: int = 7
     try:
         webview.create_window(aegis.BRAND, url_for(port), js_api=Api(), width=width, height=height,
                               min_size=(820, 560), background_color=aegis.C["ground"])
-        webview.start()  # blocks on the main thread until the window closes
+        # private_mode=False: the default forgets the language, the theme and the
+        # last section each time the window closes. Blocks until it closes.
+        webview.start(private_mode=False, localization=_menu_labels())
     finally:
         stop_server()   # srv.shutdown() + srv.server_close(): no port left bound
     return True

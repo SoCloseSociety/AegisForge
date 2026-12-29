@@ -392,7 +392,8 @@ class TestRunWindow:
         def create_window(title, url, **kw):
             seen["title"], seen["url"], seen["kw"] = title, url, kw
 
-        def start():
+        def start(**kw):
+            seen["start"] = kw
             # while the window is "open", the shared server is the one it points at
             port = int(seen["url"].rsplit(":", 1)[1].rstrip("/"))
             seen["port"] = port
@@ -411,6 +412,8 @@ class TestRunWindow:
         # the ONE mutation path: the js_api bridge, handed to the window only
         assert isinstance(fake_webview["kw"]["js_api"], app_api.Api)
         assert fake_webview["status_while_open"] == 200
+        # the default (private) mode forgets the language and the theme at each launch
+        assert fake_webview["start"]["private_mode"] is False
         assert fake_webview["shared_while_open"] is not None
         # closed -> shutdown + server_close: nothing bound, cache cleared
         assert app_webui._shared is None
@@ -418,12 +421,27 @@ class TestRunWindow:
             socket.create_connection(("127.0.0.1", fake_webview["port"]), timeout=1).close()
 
     def test_tears_down_even_if_webview_raises(self, fake_webview, monkeypatch):
-        def start():
+        def start(**kw):
             raise RuntimeError("no display")
         sys.modules["webview"].start = start
         with pytest.raises(RuntimeError):
             app_webui.run_window(port_pref=0)
         assert app_webui._shared is None
+
+    def test_menu_bar_speaks_the_users_language(self, fake_webview, monkeypatch):
+        from macmon_core import notices
+        monkeypatch.setattr(notices, "language", lambda conf=None: "fr")
+        app_webui.run_window(port_pref=0)
+        assert fake_webview["start"]["localization"]["cocoa.menu.quit"] == "Quitter"
+        monkeypatch.setattr(notices, "language", lambda conf=None: "en")
+        assert app_webui._menu_labels() == {}   # pywebview's own words are English
+
+    def test_the_app_opens_the_page_first(self, monkeypatch):
+        """Same face on every system: the Qt window is only a fallback."""
+        import aegisforge_app
+        monkeypatch.setattr(app_webui, "run_window", lambda *a, **k: True)
+        monkeypatch.setitem(sys.modules, "macmon_core.app_native", None)
+        assert aegisforge_app.main() == 0
 
     def test_without_pywebview_binds_nothing(self, monkeypatch):
         monkeypatch.setitem(sys.modules, "webview", None)  # import -> ImportError

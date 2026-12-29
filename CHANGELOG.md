@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed -- the app, the icon, the notifications
 - **Home screen: a drawing of the machine.** Click the processor, the memory, the disk, the overflow or the shield to see what it is doing and act on it. Security and Watch show only what needs a look; ports, paths, pids and commands are folded. Readable from 300 px wide to 200 % scale, dark and light.
+- **AegisForge.app shows the same page as every other system**, in the system's web view: it opened an older English Qt window without any of the changes below. The app is several times smaller; the Qt window stays as a fallback (`WITH_QT=1`). It remembers the language, the theme and the last section (they were forgotten at each launch), and the macOS menu bar speaks the user's language.
 - **French and English**, following the system, with a switch in the sidebar.
 - **New icon** (chrome shield, obsidian plate, ember coal), in the same family as the other Forge apps. `scripts/make_icons.py` makes every size: macOS, Windows, Linux, the page, Android adaptive / round / monochrome / notification.
 - **Notifications** (`macmon_core/notices.py`): each alert says what happens and what to do, without pid, command or jargon, in the user's language, with the AegisForge name, icon and urgency (toast on Windows, `notify-send` on Linux, the branded applet on macOS). While a condition lasts, reminders space out (15 min, 30 min, 1 h ... 12 h): 8 a day at most instead of 96. A notification leaves by itself after a few seconds (an hour on Android), urgent ones included; the app keeps the list. `notify_lang` forces a language; `{page}` in `notify_env` lets a desktop open the page that answers the alert.
@@ -36,7 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed -- app and packaging
 - The page said "All clear" with a full swap: the verdict now follows the worst part of the machine.
-- `pip install` shipped no `assets/`: the app page was missing.
+- `pip install` and `install.sh` shipped no `assets/`: the app page was missing.
+- Linux cleaner: it no longer freezes when a program holds files open on a NAS that is slow or switched off.
+- Processes: the Close button was cut off at the default window size.
 - On a login named like a protected program, every process under that home folder was protected.
 - The process list showed "No processes" while it was still loading.
 
