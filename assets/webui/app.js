@@ -453,11 +453,14 @@ function renderClean() {
   } else if (s === "review") {
     stepper($("clean-stepper"), 1);
     const cats = clean.scan.categories;
-    if (!cats.length) { st.appendChild(h("div", { class: "calm" }, ico("check"), "Nothing to clean -- the system is already clean.")); st.appendChild(h("button", { class: "btn btn-ghost", type: "button", onclick: () => { clean.state = "idle"; renderClean(); } }, "Back")); return; }
-    const picks = h("div", { class: "picks" }, cats.map((c) => h("label", { class: "pick" }, h("input", { type: "checkbox", checked: clean.picked.has(c.id), onchange: (e) => { if (e.target.checked) clean.picked.add(c.id); else clean.picked.delete(c.id); renderClean(); } }), h("span", { class: "pk-name" }, c.name), h("span", { class: "pk-count" }, `${c.count} item${c.count === 1 ? "" : "s"}`), h("span", { class: "pk-size" }, c.size_label))));
+    const kept = clean.scan.kept || [];
+    const keptBox = kept.length ? h("details", { class: "kept" }, h("summary", null, `Left alone: ${kept.length} more`), kept.map((k) => h("div", { class: "kept-row" }, h("span", null, k.name), h("b", null, k.size_label), h("small", null, k.how)))) : null;
+    if (!cats.length) { st.appendChild(h("div", { class: "calm" }, ico("check"), "Nothing to clean -- the system is already clean.")); if (keptBox) st.appendChild(keptBox); st.appendChild(h("button", { class: "btn btn-ghost", type: "button", onclick: () => { clean.state = "idle"; renderClean(); } }, "Back")); return; }
+    const picks = h("div", { class: "picks" }, cats.map((c) => h("label", { class: "pick" }, h("input", { type: "checkbox", checked: clean.picked.has(c.id), onchange: (e) => { if (e.target.checked) clean.picked.add(c.id); else clean.picked.delete(c.id); renderClean(); } }), h("span", { class: "pk-name" }, c.name, c.optional ? h("small", null, "Downloaded again when needed") : null), h("span", { class: "pk-count" }, `${c.count} item${c.count === 1 ? "" : "s"}`), h("span", { class: "pk-size" }, c.size_label))));
     const sel = cats.filter((c) => clean.picked.has(c.id)), selBytes = sel.reduce((a, c) => a + c.size, 0);
     st.appendChild(h("div", { class: "stage-hero" }, h("h3", null, "Review what goes to the Trash"), h("p", null, `Found ${clean.scan.total_label} across ${cats.length} categories. Untick anything you want to keep.`)));
     st.appendChild(picks);
+    if (keptBox) st.appendChild(keptBox);
     if (clean.scan.notes && clean.scan.notes.length) st.appendChild(h("div", { class: "notes" }, clean.scan.notes.join("\n")));
     st.appendChild(h("div", { class: "summary" }, h("span", { class: "big" }, fmtBytes(selBytes), h("small", null, `selected in ${sel.length} categor${sel.length === 1 ? "y" : "ies"}`)), h("span", { class: "grow" }),
       h("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: () => { clean.picked = new Set(cats.map((c) => c.id)); renderClean(); } }, "All"),
@@ -469,15 +472,15 @@ function renderClean() {
   } else if (s === "done") {
     stepper($("clean-stepper"), 3, true);
     const r = clean.result;
-    st.appendChild(h("div", { class: "stage-hero" }, h("h3", { class: "result-ok" }, "Cleaned"), h("div", { class: "big" }, `freed ${r.freed_label}`, h("small", null, `${r.cleaned.length} categor${r.cleaned.length === 1 ? "y" : "ies"} -> Trash`)),
-      h("p", null, r.cleaned.join(" · ")), r.skipped ? h("div", { class: "warn-line" }, `${r.skipped} path(s) skipped (Trash refused them; nothing was force-deleted).`) : null,
+    st.appendChild(h("div", { class: "stage-hero" }, h("h3", { class: "result-ok" }, "Cleaned"), h("div", { class: "big" }, `${r.freed_label}`, h("small", null, `${r.cleaned.length} categor${r.cleaned.length === 1 ? "y" : "ies"} -> Trash`)),
+      h("p", null, r.cleaned.join(" · ")), h("p", null, "Empty the Trash to get the space back."), r.skipped ? h("div", { class: "warn-line" }, `${r.skipped} path(s) skipped (Trash refused them; nothing was force-deleted).`) : null,
       r.notes && r.notes.length ? h("div", { class: "notes" }, r.notes.join("\n")) : null,
       h("button", { class: "btn btn-ghost", type: "button", onclick: () => { clean.state = "idle"; clean.scan = null; renderClean(); } }, ico("refresh"), "Scan again")));
   }
 }
 async function cleanScan() {
   clean.state = "scanning"; clean.error = null; renderClean();
-  try { const r = await api("clean_scan"); if (!r.ok) throw new Error(r.detail || "scan failed"); clean.scan = r; clean.picked = new Set(r.categories.map((c) => c.id)); clean.state = "review"; }
+  try { const r = await api("clean_scan"); if (!r.ok) throw new Error(r.detail || "scan failed"); clean.scan = r; clean.picked = new Set(r.categories.filter((c) => !c.optional).map((c) => c.id)); clean.state = "review"; }
   catch (e) { clean.state = "error"; clean.error = e.message; }
   renderClean();
 }
@@ -486,7 +489,7 @@ async function cleanConfirm() {
   const { ok } = await confirmModal({ title: `Move ${fmtBytes(bytes)} to the Trash?`, ok: "Clean", body: [h("p", null, `${cats.length} categor${cats.length === 1 ? "y" : "ies"}: ${cats.map((c) => c.name).join(", ")}.`), infoLine("Trash-first: files go to the Trash (recoverable). Anything the Trash refuses is skipped -- never deleted permanently.")] });
   if (!ok) return;
   clean.state = "running"; renderClean();
-  try { const r = await api("clean_execute", cats.map((c) => c.id)); if (!r.ok) throw new Error(r.detail || "clean refused"); clean.result = r; clean.state = "done"; toast(`Freed ${r.freed_label}`, "ok"); }
+  try { const r = await api("clean_execute", cats.map((c) => c.id)); if (!r.ok) throw new Error(r.detail || "clean refused"); clean.result = r; clean.state = "done"; toast(`${r.freed_label} moved to the Trash`, "ok"); }
   catch (e) { clean.state = "error"; clean.error = e.message; toast(e.message, "bad"); }
   renderClean();
 }

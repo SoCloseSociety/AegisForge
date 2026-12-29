@@ -314,10 +314,9 @@ def run_cleaner(
     table.add_row("[bold]TOTAL[/]", f"[bold]{total_files}[/]", f"[bold]{format_size(total_size)}[/]", "")
     console.print(table)
 
-    if IS_LINUX:
-        from . import linux_cleaner
-        for r in linux_cleaner.report_only():
-            console.print(f"  Not touched: {r['name']}, {format_size(r['size'])} -- {r['command']}", markup=False)
+    for r in not_touched():
+        console.print(f"  Not touched: {r['name']}, {format_size(r['size'])} -- {r['command']}", markup=False)
+    console.print("[dim]  Developer caches and old projects: `aegis gc`. Everything at once: `aegis checkup`.[/]")
 
     if scan:
         console.print("\n[dim]Preview only. Use --run or --all to clean.[/]")
@@ -332,6 +331,14 @@ def run_cleaner(
             _execute_clean(results, permanent)
     elif run:
         _interactive_clean(results, permanent, force_yes=force_yes)
+
+
+def not_touched() -> list[dict]:
+    """What a scan saw and will not remove, with what to do about it."""
+    if not IS_LINUX:
+        return []
+    from . import linux_cleaner
+    return linux_cleaner.report_only()
 
 
 def _scan_all(progress=None) -> list[dict]:
@@ -414,10 +421,15 @@ def _execute_clean(results: list[dict], permanent: bool = False) -> int:
     for r in results:
         total_freed += _clean_paths(r.get("paths", []), permanent, r.get("guard"))
 
-    console.print(f"\n[green bold]Cleaned ~{format_size(total_freed)}[/]")
+    console.print(f"\n[green bold]Cleaned ~{format_size(total_freed)}[/]" + trash_note(total_freed, permanent))
     log_action("clean", f"freed ~{format_size(total_freed)}")
     _record_clean(sum(r["size"] for r in results), total_freed)
     return total_freed
+
+
+def trash_note(freed: int, permanent: bool) -> str:
+    """The Trash is on the same disk: the space comes back when it is emptied."""
+    return "" if permanent or not freed else "\n[dim]It is in the Trash: empty it to get the space back.[/]"
 
 
 def _record_clean(total: int, freed: int):
@@ -441,7 +453,7 @@ def _interactive_clean(results: list[dict], permanent: bool = False, force_yes: 
             total_freed += freed
             console.print(f"  [green]Cleaned {r['name']} ({format_size(freed)})[/]")
 
-    console.print(f"\n[green bold]Total freed: ~{format_size(total_freed)}[/]")
+    console.print(f"\n[green bold]Total freed: ~{format_size(total_freed)}[/]" + trash_note(total_freed, permanent))
     log_action("clean_interactive", f"freed ~{format_size(total_freed)}")
     if total_freed > 0:
         _record_clean(sum(r["size"] for r in results), total_freed)

@@ -13,6 +13,7 @@ from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
+from .cleaner import trash_note
 from .config import load_config
 from .platform_compat import IS_LINUX, prune_junctions, trash_refusal
 from .utils import (
@@ -79,6 +80,13 @@ def _delete_paths(paths: list[str], permanent: bool, stale_cutoff: float = None)
     ``stale_cutoff`` the project around each path is judged again first: work
     may have resumed while the prompt was waiting."""
     freed = 0
+    if IS_LINUX:         # a tool may be running from its own cache (npx does)
+        from . import linux_cleaner
+        idle = set(linux_cleaner.still_idle(paths))
+        for path_str in paths:
+            if path_str not in idle and os.path.lexists(path_str):
+                console.print(f"[yellow]Skipped (in use): {path_str}[/]")
+        paths = [x for x in paths if x in idle]
     for path_str in paths:
         p = Path(path_str)
         if stale_cutoff is not None and _project_active(p.parent, stale_cutoff):
@@ -95,6 +103,37 @@ def _delete_paths(paths: list[str], permanent: bool, stale_cutoff: float = None)
     return freed
 
 
+def package_caches() -> list[dict]:
+    """What package managers download again on demand."""
+    home, out = Path.home(), []
+    pips = [p for p in _pip_cache_dirs() if p.exists()][:1]
+    for name, path in [("npm cache (~/.npm)", home / ".npm"), ("pnpm store", home / ".pnpm-store"),
+                       ("yarn cache", home / ".yarn/cache"), ("bun cache", home / ".bun/install/cache"),
+                       *(("pip cache", p) for p in pips), ("Cargo registry", home / ".cargo/registry")]:
+        size = dir_size(path) if path.exists() else 0
+        if size > 0:
+            out.append({"name": name, "size": size, "count": 1, "paths": [str(path)], "action": "delete"})
+    return out
+
+
+def collect(say=lambda msg: None) -> dict:
+    """The whole scan, nothing touched: {"categories": what may go, "stores":
+    what is only shown, "complete": False when the projects were not all visited}."""
+    cfg = load_config().get("gc", {})
+    say("Scanning package caches, projects, Docker and tool stores...")
+    with ThreadPoolExecutor(max_workers=4) as pool:       # each waits on something different
+        packages, docker, stores = pool.submit(package_caches), pool.submit(_check_docker), pool.submit(_find_stores)
+        tree = _walk_projects(_project_bases(cfg.get("project_dirs") or ()))
+        found = [_find_stale_node_modules(cfg.get("node_modules_stale_days", 14), tree),
+                 _find_stale_venvs(cfg.get("venv_stale_days", 14), tree), _find_pycache(tree), _find_ds_store()]
+        say("Checking Homebrew, simulators and Go...")
+        derived = Path.home() / "Library/Developer/Xcode/DerivedData"
+        found.append(_category("Xcode DerivedData", [derived] if derived.exists() else []))
+        categories = packages.result() + [c for c in found if c["size"] > 0]
+        categories += [c for c in (_check_homebrew(), _check_simulators(), _check_go_cache()) if c]
+        return {"categories": categories + docker.result(), "stores": stores.result(), "complete": tree["complete"]}
+
+
 def run_gc(
     scan: bool = False,
     clean: bool = False,
@@ -103,109 +142,16 @@ def run_gc(
     permanent: bool = False,
     json_out: bool = False,
 ):
-    if not json_out:
-        console.print(Panel("[bold]aegis gc[/] -- Dev Garbage Collector", border_style="yellow"))
-
-    cfg = load_config()
-    gc_cfg = cfg.get("gc", {})
-    nm_stale = gc_cfg.get("node_modules_stale_days", 14)
-    venv_stale = gc_cfg.get("venv_stale_days", 14)
-
-    categories = []
-
+    if json_out:
+        found = collect()
+        console.print_json(json.dumps(found["categories"] + found["stores"], default=str))
+        return
+    console.print(Panel("[bold]aegis gc[/] -- Dev Garbage Collector", border_style="yellow"))
     with Progress(SpinnerColumn(), TextColumn("{task.description}"), console=console) as progress:
         task = progress.add_task("Scanning dev garbage...", total=None)
-
-        # npm cache
-        progress.update(task, description="Scanning npm cache...")
-        npm_cache = Path.home() / ".npm"
-        if npm_cache.exists():
-            s = dir_size(npm_cache)
-            if s > 0:
-                categories.append({"name": "npm cache (~/.npm)", "size": s, "count": 1, "paths": [str(npm_cache)], "action": "delete"})
-
-        # pnpm store
-        progress.update(task, description="Scanning pnpm store...")
-        pnpm = Path.home() / ".pnpm-store"
-        if pnpm.exists():
-            s = dir_size(pnpm)
-            if s > 0:
-                categories.append({"name": "pnpm store", "size": s, "count": 1, "paths": [str(pnpm)], "action": "delete"})
-
-        # yarn cache
-        progress.update(task, description="Scanning yarn cache...")
-        yarn = Path.home() / ".yarn/cache"
-        if yarn.exists():
-            s = dir_size(yarn)
-            if s > 0:
-                categories.append({"name": "yarn cache", "size": s, "count": 1, "paths": [str(yarn)], "action": "delete"})
-
-        # bun cache
-        bun_cache = Path.home() / ".bun/install/cache"
-        if bun_cache.exists():
-            s = dir_size(bun_cache)
-            if s > 0:
-                categories.append({"name": "bun cache", "size": s, "count": 1, "paths": [str(bun_cache)], "action": "delete"})
-
-        # pip cache (location differs per OS)
-        for pip_cache in _pip_cache_dirs():
-            if pip_cache.exists():
-                s = dir_size(pip_cache)
-                if s > 0:
-                    categories.append({"name": "pip cache", "size": s, "count": 1, "paths": [str(pip_cache)], "action": "delete"})
-                    break
-
-        # The projects, Docker and the big stores wait on different things: together
-        progress.update(task, description="Scanning projects, Docker and tool stores...")
-        with ThreadPoolExecutor(max_workers=3) as pool:
-            docker, stores = pool.submit(_check_docker), pool.submit(_find_stores)
-            tree = _walk_projects(_project_bases(gc_cfg.get("project_dirs") or ()))
-            for found in (_find_stale_node_modules(nm_stale, tree), _find_stale_venvs(venv_stale, tree),
-                          _find_pycache(tree)):
-                if found["size"] > 0:
-                    categories.append(found)
-            brew_result = _check_homebrew()
-            if brew_result:
-                categories.append(brew_result)
-            categories.extend(docker.result())
-            stores = stores.result()
-
-        # .DS_Store
-        progress.update(task, description="Scanning .DS_Store files...")
-        ds_result = _find_ds_store()
-        if ds_result["size"] > 0:
-            categories.append(ds_result)
-
-        # Xcode DerivedData
-        derived = Path.home() / "Library/Developer/Xcode/DerivedData"
-        if derived.exists():
-            s = dir_size(derived)
-            if s > 0:
-                categories.append({"name": "Xcode DerivedData", "size": s, "count": 1, "paths": [str(derived)], "action": "delete"})
-
-        # iOS Simulators (unavailable)
-        progress.update(task, description="Checking iOS Simulators...")
-        sim_result = _check_simulators()
-        if sim_result:
-            categories.append(sim_result)
-
-        # Go module cache
-        go_result = _check_go_cache()
-        if go_result:
-            categories.append(go_result)
-
-        # Cargo registry
-        cargo_reg = Path.home() / ".cargo/registry"
-        if cargo_reg.exists():
-            s = dir_size(cargo_reg)
-            if s > 0:
-                categories.append({"name": "Cargo registry", "size": s, "count": 1, "paths": [str(cargo_reg)], "action": "delete"})
-
+        found = collect(lambda m: progress.update(task, description=m))
         progress.remove_task(task)
-
-    if json_out:
-        console.print_json(json.dumps(categories + stores, default=str))
-        return
+    categories, stores = found["categories"], found["stores"]
 
     # Display
     total_size = sum(c["size"] for c in categories)
@@ -222,7 +168,7 @@ def run_gc(
     table.add_row("[bold]TOTAL[/]", f"[bold]{total_count}[/]", f"[bold]{format_size(total_size)}[/]")
     console.print(table)
 
-    if not tree["complete"]:
+    if not found["complete"]:
         console.print("[yellow]The projects were not all visited in time: there may be more.[/]")
     if stores:
         kept = Table(title="Kept: big stores of your tools (never removed here)", border_style="dim")
@@ -285,7 +231,7 @@ def _execute_gc(categories: list[dict], permanent: bool = False, force_yes: bool
             total_freed += freed
             console.print(f"  [green]Cleaned {c['name']} ({format_size(freed)})[/]")
 
-    console.print(f"\n[green bold]Total freed: ~{format_size(total_freed)}[/]")
+    console.print(f"\n[green bold]Total freed: ~{format_size(total_freed)}[/]" + trash_note(total_freed, permanent))
     log_action("gc", f"freed ~{format_size(total_freed)}")
 
     db = get_db()
@@ -333,7 +279,7 @@ def _interactive_gc(categories: list[dict], permanent: bool = False):
                 total_freed += freed
                 console.print(f"  [green]Cleaned {c['name']} ({format_size(freed)})[/]")
 
-    console.print(f"\n[green bold]Total freed: ~{format_size(total_freed)}[/]")
+    console.print(f"\n[green bold]Total freed: ~{format_size(total_freed)}[/]" + trash_note(total_freed, permanent))
     log_action("gc_interactive", f"freed ~{format_size(total_freed)}")
 
 

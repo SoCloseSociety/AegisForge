@@ -107,7 +107,8 @@ def test_the_big_stores_are_shown_and_never_offered_for_removal(tmp_path, monkey
     monkeypatch.setattr(gcmod, "_find_stores", lambda: stores)
     monkeypatch.setattr(gcmod, "_check_docker", list)
     monkeypatch.setattr(gcmod, "_project_bases", lambda *a: [])
-    _f(tmp_path / ".npm/x", "y" * 5000)
+    npm = {"name": "npm cache", "size": 5000, "count": 1, "paths": [str(tmp_path / ".npm")], "action": "delete"}
+    monkeypatch.setattr(gcmod, "package_caches", lambda: [npm])
     gcmod.run_gc(all_gc=True, force_yes=True)
     assert handed and all(c["action"] != "info" for c in handed)
     assert (tmp_path / ".cache/huggingface/hub/model.bin").exists()

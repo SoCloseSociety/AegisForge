@@ -38,11 +38,12 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import psutil
 from rich.text import Text
 
-from . import aegis, cleaner, docker_mgr, processes, security, sentinel
+from . import aegis, cleaner, docker_mgr, gc, processes, security, sentinel
 from .utils import console, format_size
 
 # The only sentinel.conf keys the page may flip: the four opt-in remediation
@@ -270,6 +271,12 @@ class Api:
         with _ENGINE_LOCK:
             with console.capture() as cap:
                 results = cleaner._scan_all()
+                listed = {p for r in results for p in r.get("paths", [])}
+                # downloads of the developer tools: shown, never ticked in advance
+                results = results + [dict(r, optional=True) for r in gc.package_caches()
+                                     if not any(str(u) in listed for p in r["paths"] for u in (Path(p), *Path(p).parents))
+                                     and not any(Path(p) in Path(x).parents for p in r["paths"] for x in listed)]
+                kept = cleaner.not_touched()
             self._scan, self._scan_at = results, time.time()
             cats = []
             for i, r in enumerate(results):
@@ -277,11 +284,13 @@ class Api:
                 if size <= 0:
                     continue
                 cats.append({"id": i, "name": r.get("name", "?"), "size": size, "size_label": format_size(size),
-                             "count": int(r.get("count") or 0)})
+                             "count": int(r.get("count") or 0), "optional": bool(r.get("optional"))})
             cats.sort(key=lambda c: c["size"], reverse=True)
             total = sum(c["size"] for c in cats)
             return {"ok": True, "categories": cats, "total": total, "total_label": format_size(total),
-                    "notes": _lines(cap.get())[:6], "scanned_at": self._scan_at}
+                    "notes": _lines(cap.get())[:6],
+                    "kept": [{"name": r["name"], "size_label": format_size(r["size"]), "how": r["command"]} for r in kept],
+                    "scanned_at": self._scan_at}
 
     def clean_execute(self, ids) -> dict:
         """Step 3: clean ONLY the previewed categories the owner ticked.

@@ -316,6 +316,7 @@ def test_root_owned_places_are_reported_not_offered(tmp_path, monkeypatch):
     (tmp_path / "var/cache/apt/archives/x.deb").write_bytes(b"x" * 9000)
     (tmp_path / "var/cache/apt/archives/lock").write_text("")
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("HOME", str(tmp_path))
     rows = lc.report_only(str(tmp_path))
     assert [(r["name"], r["count"], r["command"]) for r in rows] == [("APT package archives", 1, "sudo apt clean")]
 

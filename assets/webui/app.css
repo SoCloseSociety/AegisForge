@@ -435,13 +435,21 @@ body.is-stale .vital .v { opacity: .7; }
 .big { font-size: var(--fs-display); font-weight: 600; letter-spacing: -.025em; line-height: var(--lh-tight); }
 .big small { font-size: var(--fs-md); color: var(--muted); font-weight: 500; margin-left: 6px; letter-spacing: 0; }
 .picks { display: flex; flex-direction: column; gap: 5px; }
-.pick { display: flex; align-items: center; gap: 12px; padding: 9px 10px; border-radius: var(--r-sm); border: 1px solid var(--border); background: var(--bg-2); cursor: pointer; transition: border-color var(--dur-fast), background var(--dur-fast); }
+.pick { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 9px 10px; border-radius: var(--r-sm); border: 1px solid var(--border); background: var(--bg-2); cursor: pointer; transition: border-color var(--dur-fast), background var(--dur-fast); }
 .pick:hover { border-color: var(--border-strong); background: var(--surface-2); }
 .pick:has(input:checked) { border-color: var(--tint-mint-line); }
 .pick input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; flex: 0 0 15px; }
-.pick .pk-name { flex: 1; color: var(--text); min-width: 0; }
+.pick .pk-name { flex: 1 1 170px; color: var(--text); min-width: 0; }
+.pick .pk-name { overflow-wrap: anywhere; }
+.pick .pk-name small { display: block; color: var(--faint); font-size: var(--fs-xs); }
+.kept { margin: var(--sp-3) 0; color: var(--muted); }
+.kept summary { cursor: pointer; padding: 6px 0; }
+.kept-row { display: flex; flex-wrap: wrap; gap: 2px 12px; padding: 6px 0; border-top: 1px solid var(--border); }
+.kept-row span { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; color: var(--text-2); }
+.kept-row b { font-weight: 500; }
+.kept-row small { flex: 1 1 100%; color: var(--faint); overflow-wrap: anywhere; }
 .pick .pk-count { color: var(--faint); font-size: var(--fs-xs); white-space: nowrap; }
-.pick .pk-size { color: var(--text-2); min-width: 80px; text-align: right; font-variant-numeric: tabular-nums; }
+.pick .pk-size { margin-left: auto; color: var(--text-2); min-width: 80px; text-align: right; font-variant-numeric: tabular-nums; }
 .summary { display: flex; align-items: center; gap: 12px; padding-top: 10px; border-top: 1px solid var(--border); margin-top: 4px; flex-wrap: wrap; }
 .result-ok { color: var(--sev-ok); }  .result-bad { color: var(--sev-critical); }
 .notes { font-family: var(--font-mono); font-size: 11.5px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 8px 10px; max-height: 180px; overflow: auto; }

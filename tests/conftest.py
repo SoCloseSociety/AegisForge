@@ -47,3 +47,26 @@ def _no_real_data_disk(monkeypatch):
     never be handed a real project."""
     from macmon_core import gc
     monkeypatch.setattr(gc, "_data_volumes", list)
+
+
+@pytest.fixture(autouse=True)
+def _nothing_real_goes_to_the_trash(monkeypatch):
+    """A test that forgets to point HOME elsewhere must fail, not clean this machine."""
+    import shutil
+    import tempfile
+
+    from macmon_core import cleaner, duplicates, gc, uninstaller
+    allowed = tuple(os.path.realpath(d) + os.sep for d in {tempfile.gettempdir(), "/tmp"})
+
+    def only_temporary(real):
+        def guarded(path, *a, **k):
+            where = os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(str(path)))), "")
+            assert where.startswith(allowed), f"a test tried to remove {path}"
+            return real(path, *a, **k)
+        return guarded
+    monkeypatch.setattr(shutil, "rmtree", only_temporary(shutil.rmtree))
+    for mod in (cleaner, duplicates, gc, uninstaller):
+        if getattr(mod, "send2trash", None):
+            monkeypatch.setattr(mod, "send2trash", only_temporary(mod.send2trash))
+    # the page also lists the package caches: the real ones are not a test's business
+    monkeypatch.setattr(gc, "package_caches", list)

@@ -15,6 +15,9 @@ Rules, in order of importance:
   that are slow to fetch again are never offered.
 * BOUNDED: at most ``MAX_ENTRIES`` files and ``MAX_SECONDS`` per category; a
   folder not walked to the end is not offered.
+* A BROWSER OR AN APPLICATION THAT RUNS keeps its cache: it is reported, with
+  what closing it would give back. Cookies, history, passwords, sessions and
+  offline pages are never looked at.
 * ROOT-OWNED places (apt archives, system journal, core dumps) and the Trash
   itself are only REPORTED, with the command to run.
 """
@@ -22,6 +25,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import stat
 import time
 from pathlib import Path
@@ -203,6 +207,113 @@ def idle_caches(opened: OpenFiles, now: float, root: Path | None = None) -> tupl
     return out, budget.cut
 
 
+# ── Browsers and applications: caches rebuilt by themselves, only when closed ──
+
+BUSY_S = 600                        # touched in the last ten minutes: being used, whatever /proc says
+STALE_DOWNLOAD_DAYS = 7
+# (name, profile folder, cache folder), relative to the home
+BROWSERS = (
+    ("Chrome", ".config/google-chrome", ".cache/google-chrome"),
+    ("Chromium", ".config/chromium", ".cache/chromium"),
+    ("Brave", ".config/BraveSoftware/Brave-Browser", ".cache/BraveSoftware/Brave-Browser"),
+    ("Edge", ".config/microsoft-edge", ".cache/microsoft-edge"),
+    ("Vivaldi", ".config/vivaldi", ".cache/vivaldi"),
+    ("Opera", ".config/opera", ".cache/opera"),
+    ("Firefox", ".mozilla/firefox", ".cache/mozilla/firefox"),
+)
+# Folder names that hold nothing but copies: no cookie, no history, no password, no offline page.
+CACHE_NAMES = frozenset({"Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache",
+                         "GrShaderCache", "GraphiteDawnCache", "ShaderCache", "Media Cache", "cache2", "startupCache",
+                         "CachedData"})
+
+
+def _cache_folders(root: Path, depth: int) -> list[str]:
+    """The folders of CACHE_NAMES under ``root``, at most ``depth`` levels down, never through a link."""
+    out: list[str] = []
+    try:
+        subs = [e for e in os.scandir(root) if e.is_dir(follow_symlinks=False)]
+    except OSError:
+        return out
+    for e in sorted(subs, key=lambda e: e.name):
+        if e.name in CACHE_NAMES:
+            out.append(e.path)
+        elif depth > 1:
+            out += _cache_folders(Path(e.path), depth - 1)
+    return out
+
+
+def _weigh(paths, opened: OpenFiles, now: float) -> tuple[int, bool, bool]:
+    """(bytes, in use?, walked to the end?) of these folders."""
+    size, busy, budget = 0, False, _Budget()
+    for top in paths:
+        busy = busy or opened.holds(top)
+        for path, st in _files(top, budget):
+            size += st.st_blocks * 512
+            busy = busy or st.st_mtime > now - BUSY_S or opened.holds(path, st)
+    return size, busy, not budget.cut
+
+
+def program_caches(opened: OpenFiles, now: float, home: Path | None = None) -> list[dict]:
+    """The caches of each browser and application: {name, size, count, paths,
+    busy}. ``busy``: the program runs, so nothing of it may be offered."""
+    home = home or Path.home()
+    found = []
+    for name, profile, cache in BROWSERS:
+        found.append((f"{name} cache", home / profile, _cache_folders(home / cache, 3) + _cache_folders(home / profile, 3)))
+    browsers = {(home / p.split("/")[0] / p.split("/")[1]) for _, p, _ in BROWSERS}
+    try:
+        apps = sorted(e.path for e in os.scandir(home / ".config") if e.is_dir(follow_symlinks=False))
+    except OSError:
+        apps = []
+    for app in map(Path, apps):
+        # an application built on a browser engine keeps these two side by side
+        if app not in browsers and (app / "Local Storage").is_dir():
+            found.append((f"{app.name} cache", app, _cache_folders(app, 1)))
+    try:
+        flatpaks = sorted(e.path for e in os.scandir(home / ".var/app") if e.is_dir(follow_symlinks=False))
+    except OSError:
+        flatpaks = []
+    for app in map(Path, flatpaks):
+        if (app / "cache").is_dir() and not (app / "cache").is_symlink():
+            found.append((f"{app.name} cache", app, [str(app / "cache")]))
+    out = []
+    for name, profile, paths in found:
+        if not paths:
+            continue
+        size, busy, whole = _weigh(paths, opened, now)
+        if size and whole:
+            out.append({"name": name, "size": size, "count": len(paths), "paths": paths,
+                        "busy": busy or opened.holds(str(profile))})
+    return out
+
+
+def broken_shortcuts(home: Path | None = None, which=shutil.which) -> list[str]:
+    """This user's menu entries whose program is gone. A program on a drive
+    that may simply be unplugged is not gone."""
+    from .linux_system import exec_binary, parse_desktop
+    home, out = home or Path.home(), []
+    away = ("/media/", "/run/media/", "/mnt/") + _remote_mounts()
+    extra = os.pathsep.join([os.environ.get("PATH", ""), str(home / ".local/bin"), "/usr/local/bin", "/usr/bin", "/bin",
+                             "/usr/games", "/snap/bin", "/var/lib/flatpak/exports/bin"])
+    for f in sorted((home / ".local/share/applications").glob("*.desktop")):
+        try:
+            if f.is_symlink() or not f.is_file():
+                continue
+            e = parse_desktop(f.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        prog = os.path.expandvars(os.path.expanduser(exec_binary(e.get("Exec", ""))))
+        if e.get("Type", "Application") != "Application" or not prog or "$" in prog:
+            continue
+        if prog.startswith("/"):
+            gone = not prog.startswith(away) and not os.path.lexists(prog)
+        else:
+            gone = "/" not in prog and which(prog, path=extra) is None
+        if gone:
+            out.append(str(f))
+    return out
+
+
 def _on_tmpfs(path) -> bool:
     from .linux_vitals import _mounts
     return _mounts("/").get(str(path), ("", "", ""))[2] == "tmpfs"
@@ -228,6 +339,20 @@ def scan(say=lambda msg: None, now: float | None = None, temp_dirs=None) -> list
     say("Scanning application caches...")
     caches, cut = idle_caches(opened, now)
     add(f"Application caches (unused for {CACHE_DAYS} days)", sum(s for _, s in caches), [p for p, _ in caches], cut)
+
+    say("Scanning browsers and applications...")
+    listed = {p for r in out for p in r["paths"]}
+    for r in program_caches(opened, now):
+        paths = [p for p in r["paths"] if not any(str(up) in listed for up in Path(p).parents)]
+        if not r["busy"] and paths:
+            add(r["name"], r["size"], paths)
+
+    say("Scanning old downloads of extensions and broken shortcuts...")
+    size, paths, cut = _old_files(sorted((Path.home() / ".config").glob("*/CachedExtensionVSIXs")), STALE_DOWNLOAD_DAYS,
+                                  opened, now)
+    add(f"Extension installers already used ({STALE_DOWNLOAD_DAYS} days)", size, paths, cut)
+    links = broken_shortcuts()
+    add("Menu shortcuts to programs that are gone", sum(os.lstat(p).st_size for p in links), links)
 
     say("Scanning crash reports...")
     cfg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
@@ -276,15 +401,29 @@ def _tree_size(top, suffix: str = "") -> tuple[int, int]:
     return size, n
 
 
+INSTALLERS = (".deb", ".rpm", ".appimage", ".iso", ".img", ".dmg", ".pkg", ".exe", ".msi", ".apk")
+INSTALLER_DAYS = 30
+
+
 def report_only(root: str = "/") -> list[dict]:
     """[{name, size, count, command}] -- never touched by `aegis clean`."""
     r = Path(root)
     trash = _data_root() / "Trash"
     out = []
+    now, opened = time.time(), OpenFiles()
+    for c in program_caches(opened, now):
+        if c["busy"]:
+            out.append({"name": c["name"], "size": c["size"], "count": c["count"],
+                        "command": "in use: close the program, then scan again"})
+    size, paths, _cut = _old_files([Path.home() / "Downloads"], INSTALLER_DAYS, opened, now,
+                                   match=lambda n: n.lower().endswith(INSTALLERS))
+    if paths:
+        out.append({"name": f"Installers in Downloads (unused for {INSTALLER_DAYS} days)", "size": size,
+                    "count": len(paths), "command": "your files: look in ~/Downloads"})
     for name, top, suffix, cmd in (
             ("APT package archives", r / "var/cache/apt/archives", ".deb", "sudo apt clean"),
             ("System + user journal", r / "var/log/journal", ".journal", "sudo journalctl --vacuum-time=14d"),
-            ("Core dumps", r / "var/lib/systemd/coredump", "", "sudo rm /var/lib/systemd/coredump/core.*"),
+            ("Core dumps", r / "var/lib/systemd/coredump", "", "`coredumpctl list` says what crashed, then sudo rm /var/lib/systemd/coredump/core.*"),
             ("Trash", trash / "files", "", "gio trash --empty")):
         size, n = _tree_size(top, suffix)
         if n:

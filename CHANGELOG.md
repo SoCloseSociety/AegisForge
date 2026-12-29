@@ -11,11 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The pressure regulator runs on macOS and Windows** (`macmon_core/pressure_host.py`), with the same rules: work started by a coding agent gets a lower priority, the biggest group is suspended while the system reports a memory shortage (2 minutes at most) and then goes on. What is suspended is written down first, so a crash still ends in a resume. Tried on a real Mac and a real Windows PC.
 - `aegis pressure --install` starts it now and at every login on the three systems, `--uninstall` stops it and resumes everything.
 - **`aegis memory`** (`macmon_core/memory.py`): who holds the memory by application, windows and AI sessions included, with shared pages divided and swap counted (Linux). It names what an ended AI session left behind, and emulators, test browsers, build daemons and development servers that do nothing. It closes nothing.
+- **`aegis checkup`** (`macmon_core/checkup.py`): security, health, junk files, developer leftovers, memory and startup in one report, most serious first, with the command for each. It changes nothing, and a part that could not be read is said so.
+- `aegis clean` on Linux: caches of closed browsers and applications (Flatpak included), extension installers already used, menu shortcuts to programs that are gone. A program that runs keeps its cache, and the report says what closing it would give back. Old installers in Downloads are reported, never offered.
+- The page's Clean view offers the caches of package managers, never ticked in advance, and shows what was left alone and why.
 - `aegis health` on Linux: processor and disk are judged by the time programs waited for them, with the names of the busiest programs, instead of the length of the queue.
 - `aegis gc` lists the big stores of your tools (models, Gradle, uv, pnpm, test browsers, Android devices) with the command that empties each. It never removes them.
 
 ### Changed
 - `aegis gc` finds projects wherever they are, data disks included, and visits them once instead of three times. `gc.project_dirs` adds folders.
+- After a clean, the tools say that the files are in the Trash and that emptying it gives the space back.
+- `aegis gc` skips a cache that a running program uses (Linux).
 
 ### Fixed
 - Windows: an action refused by the local page could lose its answer.

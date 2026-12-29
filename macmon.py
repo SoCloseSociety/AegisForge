@@ -166,6 +166,15 @@ def ports(
 # ── System Cleaner ──────────────────────────────────────────────────────
 
 @app.command()
+def checkup(
+    json_out: bool = typer.Option(False, "--json", help="JSON output"),
+):
+    """One look at everything: security, health, space to recover, memory, startup. Changes nothing."""
+    from macmon_core.checkup import run_checkup
+    raise typer.Exit(run_checkup(json_out=json_out))
+
+
+@app.command()
 def clean(
     scan: bool = typer.Option(False, "--scan", help="Preview only, no deletion"),
     run: bool = typer.Option(False, "--run", help="Interactive clean"),
