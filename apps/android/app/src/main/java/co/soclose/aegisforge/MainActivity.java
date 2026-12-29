@@ -93,6 +93,7 @@ public class MainActivity extends BaseActivity {
 
     /** A part as a line, name, drawing, figure: the five of them fit without scrolling. */
     private void line(LinearLayout tile, boolean flat) {
+        tile.setMinimumHeight(ui.dp(48));
         tile.setOrientation(flat ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         tile.setGravity(flat ? android.view.Gravity.CENTER_VERTICAL : android.view.Gravity.TOP);
         float[] share = {1.1f, 1f, 1f};

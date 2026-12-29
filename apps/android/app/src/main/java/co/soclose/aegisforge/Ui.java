@@ -32,7 +32,7 @@ final class Ui {
         if (!wide) return Integer.MAX_VALUE;
         for (android.view.ViewParent p = b.getParent(); p != null; p = p.getParent())
             if (p == right && right.getParent() instanceof android.widget.ScrollView) return dp(320);
-        return dp(Math.max(200, Math.min(320, width / 2 - 20 - 146)));
+        return dp(Math.max(200, Math.min(320, width / 2 - 20 - 148)));
     }
 
     /** Put a view at a place of a column, taking it from wherever it was. */
