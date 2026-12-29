@@ -258,6 +258,10 @@ def test_only_a_dead_process_held_by_a_crash_reporter(tmp_path, state, tracer, e
     assert host.held_dead() == expected
 
 
+# these read a fake /proc or cgroup tree: Windows never runs that half
+kernel_files = pytest.mark.skipif(__import__("sys").platform == "win32", reason="reads Linux kernel files")
+
+
 def small_proc(tmp_path, full=0.0):
     import os
     (tmp_path / "proc/pressure").mkdir(parents=True, exist_ok=True)
@@ -275,6 +279,7 @@ def small_proc(tmp_path, full=0.0):
     return host, put
 
 
+@kernel_files
 def test_a_step_remembers_a_process_but_never_after_it_became_another(tmp_path):
     h, put = small_proc(tmp_path)
     put(60, "python3", "python3 build.py", "/a.slice/x.scope")
@@ -291,6 +296,7 @@ def test_a_step_remembers_a_process_but_never_after_it_became_another(tmp_path):
     assert h.processes()[60]["name"] == "rsync"
 
 
+@kernel_files
 def test_what_is_remembered_is_read_again_in_time_and_at_once_when_memory_is_short(tmp_path):
     h, put = small_proc(tmp_path)
     put(60, "sh", "sh a", "/a.slice/x.scope")
@@ -319,6 +325,7 @@ def test_whatever_may_pause_was_read_in_full_by_the_same_step(tmp_path, m):
     assert calls == ["memory", "processes"]
 
 
+@kernel_files
 def test_a_process_that_dies_between_two_sweeps_is_still_seen(tmp_path):
     h, put = small_proc(tmp_path)
     put(51, "chrome_crashpad", "/opt/app/chrome_crashpad_handler --x", "/s.scope")
@@ -786,6 +793,7 @@ def test_a_claim_of_the_future_is_worth_nothing(tmp_path):
     assert pr.Host(root=str(tmp_path), peer="/s.json").theirs(100) == {"now.scope"}
 
 
+@kernel_files
 def test_the_real_file_says_who_is_frozen(tmp_path):
     h = pr.Host(root=str(tmp_path))
     d = tmp_path / h.group("x.scope").removeprefix(str(tmp_path)).lstrip("/")
