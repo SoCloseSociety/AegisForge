@@ -283,8 +283,10 @@ def _interactive_gc(categories: list[dict], permanent: bool = False):
     for c in sorted(categories, key=lambda x: x["size"], reverse=True):
         if c["size"] == 0:
             continue
-        if confirm_action(f"  Clean {c['name']} ({format_size(c['size'])})?"):
-            action = c.get("action", "delete")
+        action = c.get("action", "delete")
+        # only files go through the Trash: the tools delete at once
+        final = " This is FINAL: it does not go to the Trash." if permanent or action != "delete" else ""
+        if confirm_action(f"  Clean {c['name']} ({format_size(c['size'])})?{final}"):
             if action == "brew_cleanup":
                 _, _, rc = run_cmd(["brew", "cleanup", "--prune=all"], timeout=120)
                 if rc == 0:
@@ -368,6 +370,21 @@ def _project_active(project: Path, cutoff: float, limit: int = None) -> bool:
     except OSError:
         return True
     return False
+
+
+def _unfinished(project: Path, known: dict) -> bool:
+    """True when the repository around ``project`` holds changes nobody committed:
+    the work is not over, however old. ``known`` keeps one answer per repository.
+    No answer from git = unfinished."""
+    root = _project_root(project / "x")
+    if not (root / ".git").exists():
+        return False
+    if root not in known:
+        # read only, and nothing the repository's own configuration could start
+        out, _, rc = run_cmd(["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", str(root),
+                              "status", "--porcelain", "--ignore-submodules=all"], timeout=15)
+        known[root] = rc != 0 or bool(out.strip())
+    return known[root]
 
 
 def _git_dir(project: Path) -> Path:
@@ -536,9 +553,10 @@ def _find_stale_node_modules(stale_days: int, tree: dict = None) -> dict:
     markers = ["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", ".git/HEAD"]
     tree = tree or _walk_projects(_project_bases())
     # Stale only if ALL activity signals are older than cutoff
+    dirty: dict = {}
     stale = [d for d in tree["node_modules"]
              if _latest_mtime([d.parent] + [d.parent / m for m in markers]) < cutoff
-             and not _project_active(d.parent, cutoff)]
+             and not _project_active(d.parent, cutoff) and not _unfinished(d.parent, dirty)]
     return _category(f"Stale node_modules (>{stale_days}d)", stale, stale_cutoff=cutoff)
 
 
@@ -546,9 +564,10 @@ def _find_stale_venvs(stale_days: int, tree: dict = None) -> dict:
     cutoff = time.time() - (stale_days * 86400)
     markers = [".git/HEAD", "pyproject.toml", "requirements.txt", "setup.py"]
     tree = tree or _walk_projects(_project_bases())
+    dirty: dict = {}
     stale = [d for d in tree["venvs"]
              if 0 < _latest_mtime([d.parent / m for m in markers] + [d / "bin", d / "Scripts"]) < cutoff
-             and not _project_active(d.parent, cutoff)]
+             and not _project_active(d.parent, cutoff) and not _unfinished(d.parent, dirty)]
     return _category(f"Stale venvs (>{stale_days}d)", stale, stale_cutoff=cutoff, optional=True)
 
 
@@ -653,7 +672,7 @@ def _check_docker() -> list[dict]:
                 "count": count,
                 "paths": [],
                 "action": "docker_prune",
-                "optional": True,           # what was written inside them is lost for good
+                "optional": True,           # what was written inside them is lost
                 "commands": [["docker", "container", "prune", "-f"]],
             })
 
@@ -675,6 +694,7 @@ def _check_docker() -> list[dict]:
                 "count": count,
                 "paths": [],
                 "action": "docker_prune",
+                "optional": True,           # an image without a name may be the one to go back to
                 "commands": [["docker", "image", "prune", "-f"]],
             })
 
@@ -687,6 +707,7 @@ def _check_docker() -> list[dict]:
             "count": 1,
             "paths": [],
             "action": "docker_prune",
+            "optional": True,               # a long build to do again
             "commands": [["docker", "builder", "prune", "-f"]],
         })
 

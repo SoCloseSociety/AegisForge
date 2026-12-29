@@ -268,7 +268,9 @@ class TestCleanerCategories:
 
 class TestGcStale:
     @pytest.fixture
-    def project(self, home):
+    def project(self, home, monkeypatch):
+        # a bare imitation of a repository: what git says of a real one is tested in test_checkup_clean
+        monkeypatch.setattr(gcmod, "_unfinished", lambda p, known: False)
         p = home / "code/app"
         _write(p / "package.json")
         _write(p / "src/index.js")

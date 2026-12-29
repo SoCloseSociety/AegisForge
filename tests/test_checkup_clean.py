@@ -365,3 +365,47 @@ def test_the_page_gets_one_checkup_at_a_time(monkeypatch):
     t[0] += 700
     app_webui.checkup_dict(clock=lambda: t[0])
     assert len(runs) == 3
+
+
+def test_unfinished_work_keeps_its_dependencies(home, monkeypatch):
+    import shutil
+    if not shutil.which("git"):
+        pytest.skip("no git")
+    old = time.time() - 60 * 86400
+    tree = {"node_modules": [], "venvs": [], "pycache": [], "complete": True}
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    for name in ("done", "draft"):
+        p = home / "Projects" / name
+        for f in ("package.json", "node_modules/a/index.js", ".venv/bin/python"):
+            _f(p / f)
+        (p / ".gitignore").write_text("node_modules\n.venv\n")
+        for c in (["init", "-q"], ["add", "."], ["commit", "-qm", "x"]):
+            subprocess.run(git + c, cwd=p, check=True)
+        if name == "draft":
+            (p / "idea.txt").write_text("not committed")
+        for d, dirs, files in os.walk(p, topdown=False):
+            for n in files + dirs:
+                os.utime(os.path.join(d, n), (old, old))
+        os.utime(p, (old, old))
+        tree["node_modules"].append(p / "node_modules")
+        tree["venvs"].append(p / ".venv")
+    for found in (gc._find_stale_node_modules(14, tree), gc._find_stale_venvs(14, tree)):
+        assert [os.path.basename(os.path.dirname(x)) for x in found["paths"]] == ["done"], found
+
+
+def test_docker_is_never_part_of_all(monkeypatch):
+    """An image without a name may be the way back, and Docker has no Trash."""
+
+    def run(cmd, **k):
+        if cmd[:3] == ["docker", "system", "df"]:
+            return "Build Cache\t9\t2GB\nContainers\t1\t1GB\n", "", 0
+        if cmd[:2] == ["docker", "images"]:
+            return "1GB\n", "", 0
+        return ("id1\n", "", 0) if cmd[:2] == ["docker", "ps"] else ("", "", 0)
+    monkeypatch.setattr(gc, "run_cmd", run)
+    rows = gc._check_docker()
+    assert len(rows) >= 2 and all(r["optional"] for r in rows)
+    asked = []
+    monkeypatch.setattr(gc, "confirm_action", lambda q, **k: asked.append(q))
+    gc._interactive_gc([dict(r, size=1) for r in rows])
+    assert asked and all("FINAL" in q for q in asked)

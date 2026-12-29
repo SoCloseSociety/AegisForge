@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# A newer push replaces the run of the previous one: macOS machines are few.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: ${{ matrix.os }} / py${{ matrix.python }}

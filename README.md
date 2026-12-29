@@ -427,7 +427,7 @@ aegis --help
 | `aegis clean --system` | Linux: package archives, old journals and crash dumps (administrator) |
 | `aegis clean --browsers` | Browser cleaner |
 | `aegis gc --scan` | Preview dev garbage |
-| `aegis gc --all -y` | Full dev GC |
+| `aegis gc --all -y` | Full dev GC, except what is asked one by one: virtual environments and everything Docker |
 | `aegis privacy --scan` | Preview privacy traces |
 | `aegis privacy --full -y` | Wipe all traces |
 | `aegis health` | Health check /100 |
