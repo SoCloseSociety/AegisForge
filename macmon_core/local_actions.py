@@ -123,6 +123,14 @@ def register(app_webui, api=None) -> str:
         def _reply(self, code, obj):
             return self._send(code, app_webui._json(obj), "application/json")
 
+        def _drain(self):
+            """Read what the caller sent before refusing it: Windows drops the answer otherwise."""
+            try:
+                self.connection.settimeout(2)
+                self.rfile.read(min(MAX_BODY, max(0, int(self.headers.get("Content-Length") or 0))))
+            except (OSError, ValueError):
+                pass
+
         def do_POST(self):
             path = self.path.partition("?")[0]
             if not path.startswith(PREFIX):
@@ -133,6 +141,7 @@ def register(app_webui, api=None) -> str:
                 ok, why = False, "other account"
             if not ok:
                 self.close_connection = True
+                self._drain()
                 return self._reply(403, {"ok": False, "detail": "forbidden: " + why})
             name = path[len(PREFIX):]
             if not re.fullmatch(r"[a-z_]{1,40}", name) or name not in METHODS:

@@ -353,6 +353,16 @@ def test_start_at_login_files():
     assert "ExecStart='/Dev & Co/python' macmon.py pressure --watch" in ph.service(cmd)
 
 
+def _until(true, seconds=20):
+    import time
+    end = time.time() + seconds
+    while time.time() < end:
+        if true():
+            return True
+        time.sleep(.2)
+    return False
+
+
 def test_real_processes_can_be_paused_and_resumed(tmp_path):
     """On the machine the tests run on, whatever it is (Linux goes through psutil here as well)."""
     import subprocess
@@ -370,9 +380,62 @@ def test_real_processes_can_be_paused_and_resumed(tmp_path):
             a = h.processes()[kid.pid]["ticks"]
             time.sleep(.6)
             return h.processes()[kid.pid]["ticks"] - a
-        assert ticks() > 0
+        assert _until(lambda: ticks() > 0)
         assert h.freeze(unit) and ticks() <= 2
-        assert h.thaw(unit) and ticks() > 0
+        assert h.thaw(unit) and _until(lambda: ticks() > 0)
     finally:
         kid.kill()
         kid.wait()
+
+
+def test_the_whole_regulator_on_real_processes(tmp_path, monkeypatch):
+    """An agent starts two busy jobs; memory "stalls": one is paused, then runs again. Real processes, own tree only."""
+    import subprocess
+    import sys
+    import time
+
+    from macmon_core import pressure_host as ph
+    monkeypatch.setattr(pr, "HOT_CORES", 0.0)       # the test machine may be too busy to give a job its core
+    burn = "while True: pass"
+    agent = subprocess.Popen([sys.executable, "-c", "import subprocess, sys, time\n"
+                              f"k = [subprocess.Popen([sys.executable, '-c', {burn!r}]) for _ in range(2)]\n"
+                              "print(*[p.pid for p in k], flush=True)\ntime.sleep(60)"], stdout=subprocess.PIPE, text=True)
+    jobs = [int(x) for x in agent.stdout.readline().split()]
+    try:
+        h = ph.PortableHost(pr.SLICE, groups=tmp_path / "g.json")
+        everyone, mem, events = h.processes, [OK], []
+        mine = {agent.pid, *jobs}
+
+        def processes():
+            out = {pid: p for pid, p in everyone().items() if pid in mine}
+            out[agent.pid]["name"] = "claude"
+            return out
+        h.processes, h.memory, h.notify = processes, lambda: mem[0], lambda *_: None
+        r = pr.Regulator(h, events.append)
+
+        def run(n):
+            for _ in range(n):
+                r.step(time.time(), h.hz)
+                time.sleep(.4)
+        for _ in range(10):
+            run(1)
+            if len(events) == 2:
+                break
+        assert [e["kind"] for e in events] == ["demote", "demote"], events
+        mem[0] = STALL
+        run(2)
+        assert [e["kind"] for e in events[2:]] == ["pause"] and len(r.frozen) == 1
+        mem[0] = OK
+        run(4)
+        assert events[-1]["kind"] == "resume" and not r.frozen
+        before = {j: everyone()[j]["ticks"] for j in jobs}
+        assert _until(lambda: all(everyone()[j]["ticks"] > before[j] for j in jobs))
+    finally:
+        for j in jobs:
+            try:
+                ph.psutil.Process(j).kill()
+            except ph.psutil.Error:
+                pass
+        agent.kill()
+        agent.wait()
+        agent.stdout.close()
