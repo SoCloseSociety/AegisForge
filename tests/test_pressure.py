@@ -444,3 +444,117 @@ def test_the_whole_regulator_on_real_processes(tmp_path, monkeypatch):
         agent.kill()
         agent.wait()
         agent.stdout.close()
+
+
+# ── with a judge: the safety net of another tool ─────────────────────────
+
+def judged(verdicts, mem=STALL, units=("b.scope", "c.scope"), theirs=()):
+    h = Fake(slice_of(("a.scope", "python", 1, 1), *((u, "python", 9e9 - i, 2 + i) for i, u in enumerate(units))), mem)
+    h.judge, h.peer, h.asked, h.held_by_peer = "judge", "file", [], set(theirs)
+    h.verdict = lambda u: h.asked.append(u) or verdicts.get(u, 2)
+    h.theirs = lambda now: h.held_by_peer
+    return h
+
+
+TIGHT = {"full": 15.0, "ram": .2, "swap": .1}       # stalls, but far from the end
+
+
+def test_a_declared_group_is_paused_before_a_bigger_undeclared_one():
+    h = judged({"b.scope": 1, "c.scope": 0})
+    pr.Regulator(h).step(1000.0)
+    assert h.did("freeze") == ["c.scope"]
+
+
+@pytest.mark.parametrize("mem, wait, paused", [
+    (TIGHT, 300, []), ({**TIGHT, "full": 25.0}, 25, []), ({**TIGHT, "full": 25.0}, 30, ["b.scope"]),
+    ({**TIGHT, "ram": .029}, 0, ["b.scope"])])
+def test_undeclared_work_waits_only_as_a_last_resort(mem, wait, paused):
+    h = judged({"b.scope": 1, "c.scope": 1}, mem)
+    reg = pr.Regulator(h)
+    for t in range(0, wait + 1, 5):
+        reg.step(1000.0 + t)
+    assert h.did("freeze") == paused
+
+
+def test_the_last_resort_must_last_without_a_break():
+    h = judged({"b.scope": 1}, {**TIGHT, "full": 30.0})
+    reg = pr.Regulator(h)
+    t = run(reg, 5)
+    h.mem = TIGHT
+    t = run(reg, 1, t)
+    h.mem = {**TIGHT, "full": 30.0}
+    run(reg, 5, t)
+    assert h.did("freeze") == []
+
+
+def test_one_forced_pause_at_a_time_and_two_minutes_at_most():
+    h = judged({"b.scope": 1, "c.scope": 1}, {**TIGHT, "ram": .01})
+    log = []
+    reg = pr.Regulator(h, log.append)
+    run(reg, 24)
+    assert h.did("freeze") == ["b.scope"] and h.did("thaw") == []
+    run(reg, 1, 1000.0 + pr.PAUSE_MAX_S)
+    assert h.did("thaw") == ["b.scope"] and h.did("freeze") == ["b.scope", "c.scope"]
+    assert [e["forced"] for e in log if e["kind"] == "pause"] == [True, True]
+
+
+def test_forbidden_is_never_paused_whatever_the_memory():
+    h = judged({}, {"full": 90.0, "ram": .001, "swap": 0.0})
+    run(pr.Regulator(h), 60)
+    assert h.asked and h.did("freeze") == []
+
+
+def test_the_groups_of_the_other_tool_are_left_alone():
+    h = judged({"b.scope": 0, "c.scope": 0}, theirs=["b.scope"])
+    reg = pr.Regulator(h, frozen={"b.scope": 0.0})       # both of us hold it
+    reg.step(1000.0)
+    assert h.did("freeze") == ["c.scope"] and h.did("thaw") == [] and "b.scope" not in h.asked
+    h.mem = OK
+    t = run(reg, 12, 1005.0)
+    assert h.did("thaw") == ["c.scope"]
+    h.held_by_peer = set()                               # their time is up and nobody resumed it
+    run(reg, 1, t)
+    assert h.did("thaw") == ["c.scope", "b.scope"]
+
+
+def test_stopping_resumes_all_we_paused_even_if_the_other_tool_holds_it():
+    h = judged({}, OK, theirs=["b.scope"])
+    pr.Regulator(h, frozen={"b.scope": 1.0}).resume_all(2.0, "stopped")
+    assert h.did("thaw") == ["b.scope"]
+
+
+def test_a_group_that_ends_while_paused_is_written_down():
+    h, log = judged({"b.scope": 0}), []
+    reg = pr.Regulator(h, log.append)
+    reg.step(1000.0)
+    for p in [p for p, v in h.procs.items() if v["cg"].endswith("b.scope")]:
+        del h.procs[p]
+    reg.step(1005.0)
+    assert [e["unit"] for e in log if e["kind"] == "gone"] == ["b.scope"] and not reg.frozen
+
+
+def test_the_log_names_the_program_and_never_its_arguments():
+    h, log = two(), []
+    h.procs[21]["cmd"] = "python --password hunter2"
+    pr.Regulator(h, log.append).step(1000.0)
+    e = next(e for e in log if e["kind"] == "pause")
+    assert e["name"] == "python" and "hunter2" not in str(log)
+
+
+@pytest.mark.skipif(not __import__("sys").platform.startswith("linux"), reason="Linux")
+def test_the_real_judge(tmp_path, monkeypatch):
+    monkeypatch.setattr(pr, "JUDGE_S", 0.5)
+    j = tmp_path / "judge"
+    j.write_text('#!/bin/sh\n[ "$1" = pausable ] || exit 9\ncase $2 in yes) exit 0;; no) exit 1;; slow) exec sleep 5;; *) exit 7;; esac\n')
+    j.chmod(0o755)
+    h = pr.Host(judge=str(j))
+    assert [h.verdict(u) for u in ("yes", "no", "never", "slow")] == [0, 1, 2, 2]
+    assert pr.Host(judge=str(tmp_path / "absent")).verdict("yes") == 2
+
+
+@pytest.mark.parametrize("text, expected", [
+    ('{"ecrit_a": 1, "en_pause": [{"groupe": "x.scope", "depuis": 1, "jusqu_a": 200}, {"groupe": "y.scope", "jusqu_a": 50}]}', {"x.scope"}),
+    ("", set()), ("{", set()), ("[]", set()), ('{"en_pause": null}', set()), ('{"en_pause": ["x"]}', set())])
+def test_the_state_of_the_other_tool(tmp_path, text, expected):
+    (tmp_path / "s.json").write_text(text)
+    assert pr.Host(root=str(tmp_path), peer="/s.json").theirs(100) == expected

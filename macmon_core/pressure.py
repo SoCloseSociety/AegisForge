@@ -23,6 +23,14 @@ needs something else: quick, and about GROUPS of processes. `aegis pressure
      of the editor hangs. After ``STUCK_TICKS`` that reporter is ended, and the
      application starts again where it was.
 
+WITH A JUDGE. Where another tool of the machine already decides what may wait,
+``--judge PROGRAM`` makes this one the safety net. ``PROGRAM pausable UNIT`` is
+asked before every pause: 0 = declared as able to wait, paused as above; 1 = not
+declared, only when the machine is about to stop (``DIRE_*``), one group at a
+time; anything else, no program or no answer within ``JUDGE_S`` = never.
+``--peer FILE`` is that tool's state: a group listed in its ``en_pause`` belongs
+to it until ``jusqu_a``, even if the tool is gone since.
+
 That is Linux. macOS and Windows have the same rules with other hands
 (pressure_host.py): 1 lowers the priority, 2 suspends the group's processes, 3
 only tells, 4 and 5 stay the system's.
@@ -54,6 +62,10 @@ FREE_OK = 0.10
 CALM_TICKS = 3
 PAUSE_MAX_S = 120
 COOLDOWN_S = 120                    # a resumed group runs at least this long
+DIRE_RAM = 0.03                     # with a judge, what it takes to pause undeclared work: this little RAM...
+DIRE_FULL, DIRE_S = 25.0, 30        # ...or everything waiting for memory this much, for this long
+JUDGE_S = 2.0
+JUDGE_MAX = 4                       # groups asked about per step: a step must stay short
 OOM_ADJ = 600
 STRAIN = 5.0                        # stall share from which the clean-up starts, before any pause
 RELIEF_S = 600
@@ -76,8 +88,26 @@ LOG = MACMON_DIR / "pressure.jsonl"
 class Host:
     """Everything that touches the machine. Tests pass a fake."""
 
-    def __init__(self, slice_: str = SLICE, root: str = "/", relief: str = ""):
+    def __init__(self, slice_: str = SLICE, root: str = "/", relief: str = "", judge: str = "", peer: str = ""):
         self.slice, self.root, self.uid, self.relief_unit = slice_, root, os.getuid(), relief
+        self.judge, self.peer = judge, peer
+
+    def verdict(self, unit: str) -> int:
+        """0 = may wait, 1 = nobody said so, 2 = never (also when there is no clear answer)."""
+        try:
+            rc = subprocess.run([self.judge, "pausable", unit], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, timeout=JUDGE_S).returncode
+        except (OSError, subprocess.SubprocessError):
+            return 2
+        return rc if rc in (0, 1) else 2
+
+    def theirs(self, now: float) -> set[str]:
+        """The groups the other tool holds right now."""
+        try:
+            rows = json.loads(self.read(self.peer))["en_pause"] if self.peer else []
+            return {str(g["groupe"]) for g in rows if float(g["jusqu_a"]) > now}
+        except (ValueError, KeyError, TypeError):
+            return set()
 
     def read(self, path: str) -> str:
         try:
@@ -245,6 +275,8 @@ class Regulator:
         self.since = None                   # start of the current stall
         self.sent: dict[str, float] = {}
         self.held: dict[tuple[int, int], int] = {}
+        self.dire = None                    # start of the stretch above DIRE_FULL
+        self.forced: set[str] = set()       # paused as a last resort, against no declaration
 
     def _say(self, kind, now, **kw):
         self.log({"ts": int(now), "kind": kind, **kw})
@@ -274,6 +306,24 @@ class Regulator:
     def resume_all(self, now: float, why: str):
         for u in list(self.frozen):
             self.resume(u, now, why)
+
+    def _choose(self, can: list[str], weight, m: dict, now: float) -> str | None:
+        """The group to pause: the biggest, or with a judge the biggest it allows."""
+        can = sorted(can, key=weight, reverse=True)
+        if not getattr(self.h, "judge", ""):
+            return can[0] if can else None
+        spare = None
+        for u in can[:JUDGE_MAX]:
+            v = self.h.verdict(u)
+            if v == 0:
+                return u
+            if v == 1 and spare is None:
+                spare = u
+        last = m["ram"] < DIRE_RAM or (self.dire is not None and now - self.dire >= DIRE_S)
+        if spare is None or not last or self.forced & set(self.frozen):
+            return None
+        self.forced.add(spare)
+        return spare
 
     def unstick(self, now: float):
         self.held = {k: self.held.get(k, 0) + 1 for k in self.h.held_dead()}
@@ -327,6 +377,8 @@ class Regulator:
         for u in [u for u in self.frozen if u not in units]:
             self.frozen.pop(u)
             self.save(self.frozen)
+            self._say("gone", now, unit=u, why="ended while paused")
+        self.forced &= set(self.frozen)
 
         # 3. pause / resume
         m = self.h.memory()
@@ -334,29 +386,35 @@ class Regulator:
         stalled = m["full"] >= FULL_HIGH or short
         self.calm = self.calm + 1 if m["full"] <= FULL_LOW and (m["ram"] >= FREE_OK or m["swap"] >= FREE_OK) else 0
         self.since = (self.since or now) if stalled else None
+        self.dire = (self.dire or now) if m["full"] >= DIRE_FULL else None
+        theirs = self.h.theirs(now) if getattr(self.h, "peer", "") else set()
         if (stalled or m["full"] >= STRAIN) and self._due("relief", RELIEF_S, now) and self.h.relief():
             self._say("relief", now, full=m["full"], ram=round(m["ram"], 3), swap=round(m["swap"], 3))
         for u, t in list(self.frozen.items()):
-            if now - t >= PAUSE_MAX_S:
+            if now - t >= PAUSE_MAX_S and u not in theirs:      # theirs too: they resume it, or we do when their time is up
                 self.resume(u, now, "time limit")
         if stalled:
             running = sorted((u for u in units if u not in self.frozen), key=self.first.get)
-            can = [u for u in running[1:] if now - self.thawed.get(u, -1e9) >= COOLDOWN_S
+            can = [u for u in running[1:] if u not in theirs and now - self.thawed.get(u, -1e9) >= COOLDOWN_S
                    and not any(procs[p]["name"] in NO_PAUSE for p in units[u]) and movable(units[u], procs)]
-            if can:
-                u = max(can, key=lambda u: sum(procs[p]["rss"] for p in units[u]))
+            def weight(u):
+                return sum(procs[p]["rss"] for p in units[u])
+            u = self._choose(can, weight, m, now)
+            if u:
                 self.frozen[u] = now
                 self.save(self.frozen)          # recorded BEFORE the freeze: a crash still ends in a resume
                 if self.h.freeze(u):
                     self._say("pause", now, unit=u, full=m["full"], ram=round(m["ram"], 3), swap=round(m["swap"], 3),
-                              rss_mb=int(sum(procs[p]["rss"] for p in units[u]) / 1e6))
+                              rss_mb=int(weight(u) / 1e6), forced=u in self.forced,
+                              # the program alone: its arguments may hold a secret
+                              name=procs[max(units[u], key=lambda p: procs[p]["rss"])]["name"][:40])
                     self._tell("pause", "Paused background work, memory was stalling", "normal", now)
                 else:
                     self.resume(u, now, "could not pause")
             if now - self.since >= LONG_STALL_S:
                 self._tell("long", "Memory still stalling after the pauses", "critical", now)
-        elif self.frozen and self.calm >= CALM_TICKS:
-            self.resume(min(self.frozen, key=self.frozen.get), now, "memory is back")
+        elif self.calm >= CALM_TICKS and set(self.frozen) - theirs:
+            self.resume(min(set(self.frozen) - theirs, key=self.frozen.get), now, "memory is back")
             self.calm = 0
 
 
@@ -387,7 +445,7 @@ def _log(e: dict):
         pass
 
 
-def run_pressure(watch=False, undo=False, slice_=SLICE, relief="", install=None) -> int:
+def run_pressure(watch=False, undo=False, slice_=SLICE, relief="", install=None, judge="", peer="") -> int:
     import signal
     import sys
     linux = sys.platform.startswith("linux")
@@ -403,7 +461,7 @@ def run_pressure(watch=False, undo=False, slice_=SLICE, relief="", install=None)
             return 0 if ok else 1
         undo = True
     if linux:
-        host = Host(slice_, relief=relief)
+        host = Host(slice_, relief=relief, judge=judge, peer=peer)
     else:
         from .pressure_host import PortableHost
         host = PortableHost(slice_)

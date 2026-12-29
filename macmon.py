@@ -497,10 +497,12 @@ def pressure(
     undo: bool = typer.Option(False, "--undo", help="Resume every group it paused"),
     slice_: str = typer.Option("aegisbatch.slice", "--slice", help="Low-weight systemd user slice for heavy work"),
     relief: str = typer.Option("", "--relief", help="systemd user unit to start when memory gets short (a clean-up)"),
+    judge: str = typer.Option("", "--judge", help="Program asked before each pause: PROGRAM pausable UNIT (0 yes, 1 undeclared, 2 never)"),
+    peer: str = typer.Option("", "--peer", help="State file of that program: the groups it paused itself are left alone"),
 ):
     """Heavy background work gives way to the desktop, and waits when memory stalls. Reversible."""
     from macmon_core.pressure import run_pressure
-    raise typer.Exit(run_pressure(watch=watch, undo=undo, slice_=slice_, relief=relief,
+    raise typer.Exit(run_pressure(watch=watch, undo=undo, slice_=slice_, relief=relief, judge=judge, peer=peer,
                                   install=True if install else False if uninstall else None))
 
 
