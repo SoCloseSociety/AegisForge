@@ -113,12 +113,27 @@ class Host:
         r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
         return unit if r.returncode == 0 else None
 
+    def group(self, unit: str) -> str:
+        """The unit's cgroup folder. A dash in a slice name nests: a-b.slice lives in a.slice."""
+        parts = self.slice.removesuffix(".slice").split("-")
+        nest = ["-".join(parts[:i + 1]) + ".slice" for i in range(len(parts))]
+        return os.path.join(self.root, f"sys/fs/cgroup/user.slice/user-{self.uid}.slice/user@{self.uid}.service", *nest, unit)
+
+    def _freezer(self, unit: str, value: str) -> bool:
+        # The kernel's own file: `systemctl --user freeze` is refused in some sessions, seen on a real machine.
+        try:
+            with open(os.path.join(self.group(unit), "cgroup.freeze"), "r+", encoding="utf-8") as fh:
+                fh.write(value)
+            return True
+        except OSError:
+            return False
+
     def freeze(self, unit: str) -> bool:
-        return self._systemctl("freeze", unit)
+        return self._freezer(unit, "1")
 
     def thaw(self, unit: str) -> bool:
         """True when the group runs again, or no longer exists."""
-        return self._systemctl("thaw", unit) or not self._systemctl("is-active", unit)
+        return self._freezer(unit, "0") or not os.path.exists(self.group(unit))
 
     def expendable(self, pid: int):
         """Raising the score needs no privilege. Never lowers one."""

@@ -21,7 +21,7 @@ uvx --from git+https://github.com/SoCloseSociety/AegisForge aegis gc --scan
   <img src="https://img.shields.io/badge/macOS-12%2B-575ECF?style=flat-square&logo=apple&logoColor=white" alt="macOS 12+">
   <img src="https://img.shields.io/badge/Windows%20%7C%20Linux-core-575ECF?style=flat-square" alt="Windows and Linux core support">
   <img src="https://img.shields.io/badge/license-MIT-575ECF?style=flat-square" alt="License">
-  <img src="https://img.shields.io/badge/modules-35-575ECF?style=flat-square" alt="36 modules">
+  <img src="https://img.shields.io/badge/modules-36-575ECF?style=flat-square" alt="36 modules">
   <img src="https://img.shields.io/badge/commands-33-575ECF?style=flat-square" alt="33 commands">
   <img src="https://img.shields.io/badge/telemetry-none-brightgreen?style=flat-square" alt="No telemetry">
   <img src="https://img.shields.io/badge/cost-$0-brightgreen?style=flat-square" alt="Zero Cost">

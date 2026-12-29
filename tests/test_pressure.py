@@ -170,3 +170,14 @@ def test_memory_reader(tmp_path):
     host = pr.Host.__new__(pr.Host)
     host.root = str(tmp_path)
     assert host.memory() == {"full": 7.5, "ram": .25, "swap": .1}
+
+
+def test_the_real_freezer_writes_the_kernel_file(tmp_path):
+    host = pr.Host.__new__(pr.Host)
+    host.root, host.uid, host.slice = str(tmp_path), 7, "work-batch.slice"
+    d = tmp_path / "sys/fs/cgroup/user.slice/user-7.slice/user@7.service/work.slice/work-batch.slice/a.scope"
+    d.mkdir(parents=True)
+    (d / "cgroup.freeze").write_text("0")
+    assert host.freeze("a.scope") and (d / "cgroup.freeze").read_text() == "1"
+    assert host.thaw("a.scope") and (d / "cgroup.freeze").read_text() == "0"
+    assert not host.freeze("gone.scope") and host.thaw("gone.scope")     # nothing left to resume
