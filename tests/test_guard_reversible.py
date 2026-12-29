@@ -305,7 +305,10 @@ def test_real_signaller_predicts_restorability_honestly():
         sig = guard.Signaller()
         orig = psutil.Process(p.pid).nice()
         predicted = sig.can_restore_nice(p.pid, orig)
-        assert sig.renice(p.pid, min(19, orig + 5)) == orig
+        if orig >= 19:
+            pytest.skip("already at the lowest priority: nothing to lower, nothing to restore")
+        assert sig.renice(p.pid, 5) == orig         # an increment, whatever the runner starts at
+        assert psutil.Process(p.pid).nice() > orig
         try:
             sig.set_nice(p.pid, orig)
             restored = psutil.Process(p.pid).nice() == orig
