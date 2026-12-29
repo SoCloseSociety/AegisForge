@@ -31,7 +31,7 @@ import co.soclose.aegisforge.clean.Shredder;
  */
 public class CleanerActivity extends BaseActivity {
 
-    private LinearLayout permBox, scanBox, results;
+    private LinearLayout permBox, scanBox, results, wipe;
     private Button btnAnalyze, btnClean, btnWipe;
     private TextView progress, total;
 
@@ -70,11 +70,21 @@ public class CleanerActivity extends BaseActivity {
         scanBox.addView(total, ui.lp(-1, -2, 16));
         scanBox.addView(results);
         scanBox.addView(btnClean);
-        scanBox.addView(ui.section(getString(R.string.btn_wipe)));
-        scanBox.addView(ui.body(getString(R.string.wipe_note)), ui.lp(-1, -2, 6));
+        wipe = ui.column();
+        wipe.addView(ui.section(getString(R.string.btn_wipe)));
+        wipe.addView(ui.body(getString(R.string.wipe_note)), ui.lp(-1, -2, 6));
         btnWipe = ui.plain(getString(R.string.wipe_start), v -> confirmWipe());
-        scanBox.addView(btnWipe);
+        wipe.addView(btnWipe);
+        side.addView(wipe);
         page.addView(scanBox);
+    }
+
+    @Override protected boolean hasSide() { return hasStorageAccess(); }
+
+    /** Unfolded: what to do on the left, what was found on the right. */
+    @Override protected void onFrame(boolean wide, boolean panes) {
+        if (panes) Ui.move(results, side, 0);
+        else Ui.move(results, scanBox, scanBox.indexOfChild(total) + 1);
     }
 
     @Override
@@ -94,6 +104,8 @@ public class CleanerActivity extends BaseActivity {
         boolean ok = hasStorageAccess();
         permBox.setVisibility(ok ? View.GONE : View.VISIBLE);
         scanBox.setVisibility(ok ? View.VISIBLE : View.GONE);
+        wipe.setVisibility(ok ? View.VISIBLE : View.GONE);
+        if (ok != panes()) frame();
     }
 
     private void requestAccess() {
@@ -231,12 +243,12 @@ public class CleanerActivity extends BaseActivity {
     private void confirmClean() {
         final List<String> paths = selectedPaths();
         if (paths.isEmpty()) { toast(getString(R.string.nothing_selected)); return; }
-        new AlertDialog.Builder(this)
+        ask(new AlertDialog.Builder(this)
                 .setTitle(getResources().getQuantityString(R.plurals.clean_ask, paths.size(), paths.size()))
                 .setMessage(R.string.no_way_back)
                 .setNegativeButton(R.string.cancel, null)
                 .setPositiveButton(R.string.do_delete, (d, w) -> doClean(paths))
-                .show();
+                .create());
     }
 
     private void doClean(List<String> paths) {
@@ -259,12 +271,12 @@ public class CleanerActivity extends BaseActivity {
     // ---- wipe free space ----
 
     private void confirmWipe() {
-        new AlertDialog.Builder(this)
+        ask(new AlertDialog.Builder(this)
                 .setTitle(R.string.btn_wipe)
                 .setMessage(R.string.wipe_ask)
                 .setNegativeButton(R.string.cancel, null)
                 .setPositiveButton(R.string.wipe_start, (d, w) -> doWipe())
-                .show();
+                .create());
     }
 
     private void doWipe() {

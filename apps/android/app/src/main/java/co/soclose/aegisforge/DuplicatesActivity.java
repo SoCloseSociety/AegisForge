@@ -2,7 +2,6 @@ package co.soclose.aegisforge;
 
 import android.os.Bundle;
 import android.os.Environment;
-import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -24,13 +23,16 @@ import co.soclose.aegisforge.clean.DuplicateFinder;
 public class DuplicatesActivity extends BaseActivity {
 
     private LinearLayout list;
+    private List<DuplicateFinder.Group> groups = new ArrayList<>();
+    private DuplicateFinder.Group chosen;
+    private final File root = Environment.getExternalStorageDirectory();
     private int shown = 30;
     private Button scan;
     private TextView status;
     private volatile boolean cancelled = false, busy = false;
 
-    @Override protected int door() { return MENU; }
-    @Override protected boolean subPage() { return true; }
+    @Override protected int door() { return COPIES; }
+    @Override protected boolean hasSide() { return !groups.isEmpty(); }
 
     @Override
     protected void onCreate(Bundle state) {
@@ -57,10 +59,13 @@ public class DuplicatesActivity extends BaseActivity {
     private void find() {
         if (busy) return;
         busy = true; cancelled = false;
+        groups = new ArrayList<>();
+        chosen = null;
         list.removeAllViews();
+        side.removeAllViews();
+        frame();
         scan.setEnabled(false);
         status.setText(getString(R.string.scanning));
-        final File root = Environment.getExternalStorageDirectory();
         new Thread(() -> {
             List<DuplicateFinder.Group> groups = DuplicateFinder.find(root, new DuplicateFinder.Progress() {
                 long last = 0;
@@ -70,59 +75,89 @@ public class DuplicatesActivity extends BaseActivity {
                 }
                 public boolean cancelled() { return cancelled; }
             });
-            runOnUiThread(() -> { if (!cancelled) show(groups, root); });
+            runOnUiThread(() -> { if (!cancelled) { this.groups = new ArrayList<>(groups); busy = false; scan.setEnabled(true); frame(); if (groups.isEmpty()) show(false); } });
         }, "aegis-dupes").start();
     }
 
-    private void show(List<DuplicateFinder.Group> groups, File root) {
-        busy = false;
-        scan.setEnabled(true);
+    @Override protected void onFrame(boolean wide, boolean panes) { if (!groups.isEmpty()) show(panes); }
+
+    @Override protected boolean stepBack() {
+        if (groups.isEmpty() || chosen == null || chosen == groups.get(0)) return false;
+        chosen = null;
+        show(true);
+        return true;
+    }
+
+    private void show(boolean panes) {
         list.removeAllViews();
+        side.removeAllViews();
         if (groups.isEmpty()) { status.setText(getString(R.string.dupes_none)); return; }
         long totalReclaim = 0;
         for (DuplicateFinder.Group g : groups) totalReclaim += g.reclaimable();
         status.setText(getString(R.string.dupes_total, Health.humanBytes(totalReclaim)));
+        if (!groups.contains(chosen)) chosen = groups.get(0);
 
         int n = Math.min(shown, groups.size());
         for (DuplicateFinder.Group g : groups.subList(0, n)) {
             LinearLayout box = ui.card();
-            LinearLayout head = ui.row();
-            head.addView(ui.thumb(g.paths.get(0), 56));
-            TextView name = ui.strong(getString(R.string.dupes_group, g.paths.size(), Health.humanBytes(g.reclaimable())), 16);
-            LinearLayout.LayoutParams rest = new LinearLayout.LayoutParams(0, -2, 1f);
-            rest.setMarginStart(ui.dp(12));
-            head.addView(name, rest);
-            box.addView(head);
-            for (String p : g.paths) {
-                TextView path = ui.text(shorten(p, root), 13, R.color.text_2);
-                path.setPadding(0, ui.dp(6), 0, 0);
-                box.addView(path);
+            box.addView(head(g));
+            if (!panes) detail(box, g);
+            else {
+                ui.pick(box, g == chosen);
+                box.setOnClickListener(v -> { chosen = g; show(true); });
             }
-            box.addView(ui.plain(getString(R.string.btn_del_extras), v -> askDelete(g, root, box)));
             list.addView(box);
         }
         if (n < groups.size()) list.addView(ui.plain(getString(R.string.see_more, groups.size() - n),
-                v -> { shown += 30; show(groups, root); }));
+                v -> { shown += 30; show(panes()); }));
+        if (panes) {
+            LinearLayout box = ui.card();
+            box.addView(head(chosen));
+            detail(box, chosen);
+            side.addView(box);
+        }
     }
 
-    private void askDelete(DuplicateFinder.Group g, File root, View box) {
+    private LinearLayout head(DuplicateFinder.Group g) {
+        LinearLayout head = ui.row();
+        head.addView(ui.thumb(g.paths.get(0), 56));
+        TextView name = ui.strong(getString(R.string.dupes_group, g.paths.size(), Health.humanBytes(g.reclaimable())), 16);
+        LinearLayout.LayoutParams rest = new LinearLayout.LayoutParams(0, -2, 1f);
+        rest.setMarginStart(ui.dp(12));
+        head.addView(name, rest);
+        return head;
+    }
+
+    private void detail(LinearLayout box, DuplicateFinder.Group g) {
+        for (String p : g.paths) {
+            TextView path = ui.text(shorten(p, root), 13, R.color.text_2);
+            path.setPadding(0, ui.dp(6), 0, 0);
+            box.addView(path);
+        }
+        box.addView(ui.plain(getString(R.string.btn_del_extras), v -> askDelete(g)));
+    }
+
+    private void askDelete(DuplicateFinder.Group g) {
         int n = g.paths.size() - 1;
-        new android.app.AlertDialog.Builder(this)
+        ask(new android.app.AlertDialog.Builder(this)
                 .setTitle(getResources().getQuantityString(R.plurals.clean_ask, n, n))
                 .setMessage(getString(R.string.dupes_keep, shorten(g.paths.get(0), root)))
                 .setNegativeButton(R.string.cancel, null)
-                .setPositiveButton(R.string.do_delete, (d, w) -> deleteExtras(g, root, box))
-                .show();
+                .setPositiveButton(R.string.do_delete, (d, w) -> deleteExtras(g))
+                .create());
     }
 
-    private void deleteExtras(DuplicateFinder.Group g, File root, View box) {
+    private void deleteExtras(DuplicateFinder.Group g) {
         if (g.paths.size() < 2) return;
         List<String> extras = new ArrayList<>(g.paths.subList(1, g.paths.size()));  // keep the first
         new Thread(() -> {
             Cleaner.Outcome o = Cleaner.deleteAll(root, extras);
             runOnUiThread(() -> {
+                if (cancelled) return;
                 Toast.makeText(this, getString(R.string.freed, Health.humanBytes(o.freedBytes)), Toast.LENGTH_SHORT).show();
-                box.setVisibility(View.GONE);
+                groups.remove(g);
+                frame();
+                if (groups.isEmpty()) status.setText("");
             });
         }, "aegis-dupdel").start();
     }

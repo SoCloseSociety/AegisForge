@@ -20,6 +20,28 @@ final class Ui {
 
     int dp(float d) { return Math.round(d * a.getResources().getDisplayMetrics().density); }
 
+    private int width;
+    private boolean wide;
+    private View right;
+
+    /** The window the page is drawn in, and its right pane. */
+    void window(int widthDp, boolean isWide, View rightPane) { width = widthDp; wide = isWide; right = rightPane; }
+
+    /** How wide a button may be. On an open phone it stays in one half, 20 dp away from the fold. */
+    private int most(View b) {
+        if (!wide) return Integer.MAX_VALUE;
+        for (android.view.ViewParent p = b.getParent(); p != null; p = p.getParent())
+            if (p == right && right.getParent() instanceof android.widget.ScrollView) return dp(320);
+        return dp(Math.max(200, Math.min(320, width / 2 - 20 - 146)));
+    }
+
+    /** Put a view at a place of a column, taking it from wherever it was. */
+    static void move(View v, LinearLayout to, int at) {
+        if (v.getParent() == to && to.indexOfChild(v) == at) return;
+        if (v.getParent() != null) ((ViewGroup) v.getParent()).removeView(v);
+        to.addView(v, Math.min(at, to.getChildCount()));
+    }
+
     LinearLayout column() {
         LinearLayout l = new LinearLayout(a);
         l.setOrientation(LinearLayout.VERTICAL);
@@ -76,6 +98,13 @@ final class Ui {
         return c;
     }
 
+    /** A card of a list that opens on the right: the chosen one is outlined. */
+    void pick(LinearLayout card, boolean on) {
+        card.setBackgroundResource(on ? R.drawable.tile_on : R.drawable.tile_bg);
+        card.setPadding(dp(14), dp(14), dp(14), dp(14));
+        card.setSelected(on);
+    }
+
     Button main(CharSequence s, View.OnClickListener l) {
         return button(s, R.drawable.btn_main, R.color.main_btn_ink, l);
     }
@@ -85,7 +114,12 @@ final class Ui {
     }
 
     private Button button(CharSequence s, int bg, int ink, View.OnClickListener l) {
-        Button b = new Button(a);
+        Button b = new Button(a) {
+            @Override protected void onMeasure(int w, int h) {
+                int most = most(this);
+                super.onMeasure(MeasureSpec.getSize(w) > most ? MeasureSpec.makeMeasureSpec(most, MeasureSpec.EXACTLY) : w, h);
+            }
+        };
         b.setText(s);
         b.setAllCaps(false);
         b.setTextSize(15);

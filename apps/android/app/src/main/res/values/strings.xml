@@ -6,6 +6,10 @@
     <string name="nav_battery">Battery</string>
     <string name="nav_tune">Settings</string>
     <string name="nav_menu">Menu</string>
+    <string name="nav_apps">Apps</string>
+    <string name="nav_copies">Duplicates</string>
+    <string name="nav_update">Update</string>
+    <string name="nav_watch">Watch</string>
     <string name="home_title">Your phone</string>
     <string name="part_health">Health</string>
     <string name="todo_title">To do</string>

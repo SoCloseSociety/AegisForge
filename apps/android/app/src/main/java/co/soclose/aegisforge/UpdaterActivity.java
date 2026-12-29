@@ -20,8 +20,8 @@ public class UpdaterActivity extends BaseActivity {
     private volatile boolean busy = false, cancelled = false;
     private Updater.Info pending;
 
-    @Override protected int door() { return MENU; }
-    @Override protected boolean subPage() { return true; }
+    @Override protected int door() { return UPDATE; }
+    @Override protected boolean hasSide() { return false; }
 
     @Override
     protected void onCreate(Bundle state) {

@@ -5,6 +5,10 @@
     <string name="nav_battery">Batterie</string>
     <string name="nav_tune">Réglages</string>
     <string name="nav_menu">Menu</string>
+    <string name="nav_apps">Applis</string>
+    <string name="nav_copies">Doublons</string>
+    <string name="nav_update">Mise à jour</string>
+    <string name="nav_watch">Surveillance</string>
     <string name="home_title">Votre téléphone</string>
     <string name="part_health">Santé</string>
     <string name="todo_title">À faire</string>

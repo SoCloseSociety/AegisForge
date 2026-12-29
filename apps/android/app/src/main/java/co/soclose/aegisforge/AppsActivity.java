@@ -23,11 +23,13 @@ public class AppsActivity extends BaseActivity {
     private LinearLayout list;
     private volatile boolean gone;
     private boolean all;
+    private List<Row> rows = new ArrayList<>();
+    private String chosen;
 
     private static final class Row { android.graphics.drawable.Drawable icon; String label, pkg; long size; boolean removable; }
 
-    @Override protected int door() { return MENU; }
-    @Override protected boolean subPage() { return true; }
+    @Override protected int door() { return APPS; }
+    @Override protected boolean hasSide() { return !rows.isEmpty(); }
     @Override protected void onDestroy() { gone = true; super.onDestroy(); }
 
     @Override
@@ -57,36 +59,69 @@ public class AppsActivity extends BaseActivity {
                 rows.add(r);
             }
             Collections.sort(rows, (a, b) -> Long.compare(b.size, a.size));
-            runOnUiThread(() -> { if (!gone) render(rows); });
+            runOnUiThread(() -> { if (!gone) { this.rows = rows; frame(); } });
         }, "aegis-apps").start();
     }
 
-    private void render(List<Row> rows) {
+    @Override protected void onFrame(boolean wide, boolean panes) { if (!rows.isEmpty()) render(panes); }
+
+    @Override protected boolean stepBack() {
+        if (rows.isEmpty() || chosen == null || chosen.equals(rows.get(0).pkg)) return false;
+        chosen = null;
+        render(true);
+        return true;
+    }
+
+    /** One column: a card per app with its buttons. Two panes: the list, and the chosen app. */
+    private void render(boolean panes) {
         list.removeAllViews();
+        side.removeAllViews();
         int n = all ? rows.size() : Math.min(20, rows.size());
+        Row open = rows.get(0);
+        for (Row r : rows.subList(0, n)) if (r.pkg.equals(chosen)) open = r;
         for (Row r : rows.subList(0, n)) {
             LinearLayout c = ui.card();
-            LinearLayout head = ui.row();
-            android.widget.ImageView icon = new android.widget.ImageView(this);
-            icon.setImageDrawable(r.icon);
-            head.addView(icon, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(40)));
-            LinearLayout.LayoutParams rest = new LinearLayout.LayoutParams(0, -2, 1f);
-            rest.setMarginStart(ui.dp(12));
-            head.addView(ui.line(ui.strong(r.label, 16), ui.body(Health.humanBytes(r.size))), rest);
-            c.addView(head);
-            LinearLayout b = ui.row();
-            LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, -2, 1f);
-            b.addView(ui.plain(getString(R.string.btn_store), v -> openStore(r.pkg)), half);
-            if (r.removable) {
-                LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1f);
-                p.setMarginStart(ui.dp(10));
-                b.addView(ui.plain(getString(R.string.btn_uninstall), v -> uninstall(r.pkg)), p);
+            c.addView(head(r, 40));
+            if (!panes) c.addView(buttons(r, false), ui.lp(-1, -2, 10));
+            else {
+                ui.pick(c, r == open);
+                c.setOnClickListener(v -> { chosen = r.pkg; render(true); });
             }
-            c.addView(b, ui.lp(-1, -2, 10));
             list.addView(c);
         }
         if (n < rows.size()) list.addView(ui.plain(getString(R.string.see_more, rows.size() - n),
-                v -> { all = true; render(rows); }));
+                v -> { all = true; render(panes()); }));
+        if (panes) {
+            LinearLayout c = ui.card();
+            c.addView(head(open, 56));
+            c.addView(buttons(open, true));
+            side.addView(c);
+        }
+    }
+
+    private LinearLayout head(Row r, int size) {
+        LinearLayout head = ui.row();
+        android.widget.ImageView icon = new android.widget.ImageView(this);
+        // each view needs its own copy: a drawable shared by two of them keeps one size
+        android.graphics.drawable.Drawable.ConstantState s = r.icon.getConstantState();
+        icon.setImageDrawable(s == null ? r.icon : s.newDrawable(getResources()));
+        head.addView(icon, new LinearLayout.LayoutParams(ui.dp(size), ui.dp(size)));
+        LinearLayout.LayoutParams rest = new LinearLayout.LayoutParams(0, -2, 1f);
+        rest.setMarginStart(ui.dp(12));
+        head.addView(ui.line(ui.strong(r.label, 16), ui.body(Health.humanBytes(r.size))), rest);
+        return head;
+    }
+
+    private LinearLayout buttons(Row r, boolean stacked) {
+        LinearLayout b = stacked ? ui.column() : ui.row();
+        b.addView(ui.plain(getString(R.string.btn_store), v -> openStore(r.pkg)),
+                stacked ? ui.lp(-1, -2, 14) : new LinearLayout.LayoutParams(0, -2, 1f));
+        if (r.removable) {
+            LinearLayout.LayoutParams p = stacked ? ui.lp(-1, -2, 10) : new LinearLayout.LayoutParams(0, -2, 1f);
+            if (!stacked) p.setMarginStart(ui.dp(10));
+            b.addView(ui.plain(getString(R.string.btn_uninstall), v -> uninstall(r.pkg)), p);
+        }
+        return b;
     }
 
     private void openStore(String pkg) {

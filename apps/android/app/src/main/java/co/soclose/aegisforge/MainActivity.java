@@ -37,7 +37,8 @@ public class MainActivity extends BaseActivity {
     }
 
     private TextView answer, when;
-    private LinearLayout pair, phone, inspector, todo;
+    private LinearLayout phone, inspector, todo;
+    private final LinearLayout[] rows = new LinearLayout[2];
     private Button check;
     private final LinearLayout[] tiles = new LinearLayout[5];
     private final GlyphView[] glyphs = new GlyphView[5];
@@ -55,18 +56,15 @@ public class MainActivity extends BaseActivity {
         HistoryJob.arm(this);
         answer = new Ui(this).body(getString(R.string.checking));
         answer.setTextSize(16);
-        pair = new LinearLayout(this);
         startPage(R.string.home_title, answer);
         phone = ui.column();
         phone.setBackgroundResource(R.drawable.phone_bg);
         phone.setPadding(ui.dp(10), ui.dp(12), ui.dp(10), ui.dp(12));
-        phone.addView(tiles(P_BATTERY, P_HEALTH));
-        phone.addView(tiles(P_STORAGE, P_SETTINGS), ui.lp(-1, -2, 8));
+        phone.addView(rows[0] = tiles(P_BATTERY, P_HEALTH));
+        phone.addView(rows[1] = tiles(P_STORAGE, P_SETTINGS), ui.lp(-1, -2, 8));
         inspector = ui.card();
-        pair.addView(phone);
-        pair.addView(inspector);
-        page.addView(pair, ui.lp(-1, -2, 16));
-        onWide(false);
+        page.addView(phone, ui.lp(-1, -2, 12));
+        page.addView(inspector);
         todo = ui.column();
         page.addView(todo);
         check = ui.plain(getString(R.string.check_now), v -> check());
@@ -78,17 +76,38 @@ public class MainActivity extends BaseActivity {
         handle(getIntent());
     }
 
-    /** Folded: the phone, then the detail under it. Unfolded: side by side, if each half
-     *  keeps the width it needs. */
-    @Override protected void onWide(boolean rail) {
-        if (phone == null) return;
-        boolean wide = getResources().getConfiguration().screenWidthDp >= 740;
-        pair.setGravity(android.view.Gravity.TOP);
-        pair.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        phone.setLayoutParams(wide ? new LinearLayout.LayoutParams(0, -2, 1f) : ui.lp(-1, -2, 0));
-        LinearLayout.LayoutParams p = wide ? new LinearLayout.LayoutParams(0, -2, 1f) : ui.lp(-1, -2, 12);
-        if (wide) p.setMarginStart(ui.dp(16));
-        inspector.setLayoutParams(p);
+    /** Folded: the phone, then the detail under it. Unfolded: the parts one under the other
+     *  on the left, the chosen one on the right. */
+    @Override protected void onFrame(boolean wide, boolean panes) {
+        Ui.move(inspector, panes ? side : page, panes ? 0 : 1);
+        for (LinearLayout r : rows) {
+            r.setOrientation(panes ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            for (int i = 0; i < r.getChildCount(); i++) {
+                LinearLayout.LayoutParams p = panes ? ui.lp(-1, -2, i == 0 ? 0 : 8) : new LinearLayout.LayoutParams(0, -2, 1f);
+                if (!panes && i > 0) p.setMarginStart(ui.dp(8));
+                r.getChildAt(i).setLayoutParams(p);
+                line((LinearLayout) r.getChildAt(i), panes);
+            }
+        }
+    }
+
+    /** A part as a line, name, drawing, figure: the five of them fit without scrolling. */
+    private void line(LinearLayout tile, boolean flat) {
+        tile.setOrientation(flat ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        tile.setGravity(flat ? android.view.Gravity.CENTER_VERTICAL : android.view.Gravity.TOP);
+        float[] share = {1.1f, 1f, 1f};
+        for (int i = 0; i < 3; i++) {
+            LinearLayout.LayoutParams p = flat ? new LinearLayout.LayoutParams(0, -2, share[i]) : ui.lp(-1, -2, i == 0 ? 0 : 8);
+            if (flat && i > 0) p.setMarginStart(ui.dp(10));
+            tile.getChildAt(i).setLayoutParams(p);
+        }
+        ((TextView) tile.getChildAt(2)).setGravity(flat ? android.view.Gravity.END : android.view.Gravity.START);
+    }
+
+    @Override protected boolean stepBack() {
+        if (chosen <= P_BATTERY) return false;
+        choose(P_BATTERY);
+        return true;
     }
 
     private LinearLayout tiles(int first, int last) {

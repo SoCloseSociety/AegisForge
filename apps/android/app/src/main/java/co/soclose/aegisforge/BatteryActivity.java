@@ -45,11 +45,15 @@ public class BatteryActivity extends BaseActivity {
         readings = ui.card();
         page.addView(readings);
         page.addView(ui.main(getString(R.string.bat_who), v -> openSettings(Intent.ACTION_POWER_USAGE_SUMMARY)));
-        page.addView(ui.section(getString(R.string.bat_awake)));
+        side.addView(ui.section(getString(R.string.bat_awake)));
         TextView why = ui.body(getString(R.string.bat_awake_why));
-        page.addView(why, ui.lp(-1, -2, 6));
+        side.addView(why, ui.lp(-1, -2, 6));
         awake = ui.column();
-        page.addView(awake);
+        side.addView(awake);
+    }
+
+    @Override protected void onFrame(boolean wide, boolean panes) {
+        Ui.move(curve, panes ? side : page, panes ? 0 : 1);
     }
 
     @Override protected void onResume() { super.onResume(); tick.run(); loadAwake(); }

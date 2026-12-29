@@ -46,6 +46,7 @@ public class TuneActivity extends BaseActivity {
         line.setText(fix.isEmpty() ? getString(R.string.settings_ok)
                 : getResources().getQuantityString(R.plurals.settings_fix, fix.size(), fix.size()));
         body.removeAllViews();
+        side.removeAllViews();
         int seen = good.size() + fix.size();
         LinearLayout over = ui.card();
         over.addView(ui.line(ui.strong(getString(R.string.tune_score, good.size(), seen), 18), null));
@@ -60,16 +61,16 @@ public class TuneActivity extends BaseActivity {
         for (Tune.Step s : fix) body.addView(card(s, true));
 
         if (!choice.isEmpty()) {
-            body.addView(ui.section(getString(R.string.tune_choice)));
-            for (Tune.Step s : choice) body.addView(card(s, false));
+            side.addView(ui.section(getString(R.string.tune_choice)));
+            for (Tune.Step s : choice) side.addView(card(s, false));
         }
         if (!unread.isEmpty()) {
-            body.addView(ui.section(getString(R.string.tune_unread)));
-            body.addView(ui.body(getString(R.string.tune_unread_why)), ui.lp(-1, -2, 6));
-            for (Tune.Step s : unread) body.addView(card(s, false));
+            side.addView(ui.section(getString(R.string.tune_unread)));
+            side.addView(ui.body(getString(R.string.tune_unread_why)), ui.lp(-1, -2, 6));
+            for (Tune.Step s : unread) side.addView(card(s, false));
         }
         if (!good.isEmpty()) {
-            body.addView(ui.section(getString(R.string.tune_good)));
+            side.addView(ui.section(getString(R.string.tune_good)));
             if (showGood) {
                 LinearLayout c = ui.card();
                 for (Tune.Step s : good) {
@@ -77,14 +78,14 @@ public class TuneActivity extends BaseActivity {
                     t.setPadding(0, ui.dp(6), 0, ui.dp(6));
                     c.addView(t);
                 }
-                body.addView(c);
+                side.addView(c);
             } else {
-                body.addView(ui.plain(getString(R.string.see_list), v -> { showGood = true; show(); }));
+                side.addView(ui.plain(getString(R.string.see_list), v -> { showGood = true; show(); }));
             }
         }
         if (!store.load().isEmpty()) {
-            body.addView(ui.section(getString(R.string.tune_undo_title)));
-            body.addView(ui.plain(getString(R.string.tune_undo), v -> {
+            side.addView(ui.section(getString(R.string.tune_undo_title)));
+            side.addView(ui.plain(getString(R.string.tune_undo), v -> {
                 int left = Tune.undo(store, store);
                 toast(left == 0 ? R.string.tune_undone : R.string.tune_undo_part);
                 show();
@@ -123,16 +124,16 @@ public class TuneActivity extends BaseActivity {
     private void rights() {
         boolean simple = store.canWrite("system"), full = store.hasFullRight();
         if (simple && full) return;
-        body.addView(ui.section(getString(R.string.tune_rights)));
+        side.addView(ui.section(getString(R.string.tune_rights)));
         if (!simple) {
-            body.addView(ui.body(getString(R.string.tune_rights_simple)), ui.lp(-1, -2, 6));
-            body.addView(ui.plain(getString(R.string.tune_rights_give), v -> {
+            side.addView(ui.body(getString(R.string.tune_rights_simple)), ui.lp(-1, -2, 6));
+            side.addView(ui.plain(getString(R.string.tune_rights_give), v -> {
                 try {
                     startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:" + getPackageName())));
                 } catch (Exception e) { openSettings(Settings.ACTION_SETTINGS); }
             }));
         }
-        if (!full) body.addView(ui.body(getString(R.string.tune_rights_full)), ui.lp(-1, -2, 12));
+        if (!full) side.addView(ui.body(getString(R.string.tune_rights_full)), ui.lp(-1, -2, 12));
     }
 
     private void toast(int s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }

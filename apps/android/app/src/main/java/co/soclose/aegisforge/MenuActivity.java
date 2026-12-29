@@ -16,6 +16,7 @@ import java.util.Locale;
 public class MenuActivity extends BaseActivity {
 
     private Button daily;
+    private LinearLayout links, watch;
 
     @Override protected int door() { return MENU; }
 
@@ -23,15 +24,19 @@ public class MenuActivity extends BaseActivity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         startPage(R.string.nav_menu, null);
-        page.addView(ui.link(R.drawable.nav_apps, getString(R.string.apps_title), getString(R.string.apps_tag),
+        links = ui.column();
+        links.addView(ui.link(R.drawable.nav_apps, getString(R.string.apps_title), getString(R.string.apps_tag),
                 v -> startActivity(new Intent(this, AppsActivity.class))));
-        page.addView(ui.link(R.drawable.nav_copies, getString(R.string.dupes_title), getString(R.string.dupes_tag),
+        links.addView(ui.link(R.drawable.nav_copies, getString(R.string.dupes_title), getString(R.string.dupes_tag),
                 v -> startActivity(new Intent(this, DuplicatesActivity.class))));
-        page.addView(ui.link(R.drawable.nav_update, getString(R.string.upd_title),
+        links.addView(ui.link(R.drawable.nav_update, getString(R.string.upd_title),
                 getString(R.string.upd_installed, Updater.versionName(this)),
                 v -> startActivity(new Intent(this, UpdaterActivity.class))));
+        page.addView(links);
 
-        page.addView(ui.section(getString(R.string.watch_title)));
+        watch = ui.column();
+        page.addView(watch);
+        watch.addView(ui.section(getString(R.string.watch_title)));
         LinearLayout c = ui.card();
         Switch smart = new Switch(this);
         smart.setText(R.string.smart_label);
@@ -47,7 +52,7 @@ public class MenuActivity extends BaseActivity {
         c.addView(ui.body(getString(R.string.smart_note)));
         daily = ui.plain("", v -> chooseDaily());
         c.addView(daily);
-        page.addView(c);
+        watch.addView(c);
         showDaily();
 
         page.addView(ui.section(getString(R.string.widgets_title)));
@@ -56,8 +61,15 @@ public class MenuActivity extends BaseActivity {
         page.addView(w, ui.lp(-1, -2, 6));
         page.addView(widget(Styles.Metric.HEALTH, HealthWidget.class));
         page.addView(widget(Styles.Metric.BATTERY, MetricWidget.class));
-        page.addView(ui.section(getString(R.string.privacy_title)));
-        page.addView(ui.body(getString(R.string.privacy_body)), ui.lp(-1, -2, 6));
+        side.addView(ui.section(getString(R.string.privacy_title)));
+        side.addView(ui.body(getString(R.string.privacy_body)), ui.lp(-1, -2, 6));
+    }
+
+    /** With the rail, every page has its own door: only the watch and the widgets stay here. */
+    @Override protected void onFrame(boolean wide, boolean panes) {
+        links.setVisibility(wide ? android.view.View.GONE : android.view.View.VISIBLE);
+        heading.setText(wide ? R.string.nav_watch : R.string.nav_menu);
+        Ui.move(watch, panes ? side : page, panes ? 0 : 1);
     }
 
     /** The real widget, drawn here with today's figures, and a button that places it. */
@@ -91,13 +103,13 @@ public class MenuActivity extends BaseActivity {
     }
 
     private void chooseDaily() {
-        new AlertDialog.Builder(this).setTitle(R.string.daily_title)
+        ask(new AlertDialog.Builder(this).setTitle(R.string.daily_title)
                 .setItems(new CharSequence[]{getString(R.string.daily_set), getString(R.string.daily_turn_off)}, (d, which) -> {
                     if (which == 1) { SmartClean.setDailyHour(this, -1); showDaily(); return; }
                     askNotifications();
                     int cur = SmartClean.dailyHour(this);
-                    new TimePickerDialog(this, (tp, hour, min) -> { SmartClean.setDailyHour(this, hour); showDaily(); },
-                            cur < 0 ? 3 : cur, 0, true).show();
-                }).show();
+                    ask(new TimePickerDialog(this, (tp, hour, min) -> { SmartClean.setDailyHour(this, hour); showDaily(); },
+                            cur < 0 ? 3 : cur, 0, true));
+                }).create());
     }
 }
