@@ -76,6 +76,34 @@ public final class History {
         return out;
     }
 
+    static final long TREND_MIN_MS = 20 * 60_000L, TREND_MS = 45 * 60_000L;
+
+    /**
+     * Follows the level back while the phone stayed plugged in, over about the last 45 minutes,
+     * and tells the reading what it really gained or lost. Too short, a hole, or a level that
+     * went down then up again: nothing is concluded.
+     */
+    static void follow(List<Row> rows, BatteryInfo b, long now) {
+        b.gainPts = 0;
+        b.gainMs = 0;
+        if (!b.charging || b.pct < 0) return;
+        long next = now;
+        int lowest = b.pct;
+        Row start = null;
+        for (int i = rows.size() - 1; i >= 0; i--) {
+            Row r = rows.get(i);
+            if (!r.charging || r.pct < 0 || r.t > next || next - r.t > HOLE_MS) break;
+            start = r;
+            next = r.t;
+            lowest = Math.min(lowest, r.pct);
+            if (now - r.t >= TREND_MS) break;
+        }
+        if (start == null || now - start.t < TREND_MIN_MS) return;
+        if (b.pct < start.pct && b.pct > lowest) return;
+        b.gainPts = b.pct - start.pct;
+        b.gainMs = now - start.t;
+    }
+
     // -- on the phone --
 
     private static File file(Context c) { return new File(c.getFilesDir(), "history.csv"); }
@@ -98,9 +126,10 @@ public final class History {
             File tmp = new File(c.getFilesDir(), "history.tmp");
             try (FileOutputStream o = new FileOutputStream(tmp)) {
                 o.write(encode(rows).getBytes(StandardCharsets.UTF_8));
-            } catch (Exception e) { return rows; }
+            } catch (Exception e) { follow(rows, b, r.t); return rows; }
             tmp.renameTo(file(c));
         }
+        follow(rows, b, r.t);
         return rows;
     }
 }

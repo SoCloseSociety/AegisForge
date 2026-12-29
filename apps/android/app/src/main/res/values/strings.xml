@@ -71,6 +71,7 @@
     <string name="net_none">no connection</string>
     <string name="net_yes">connected</string>
     <string name="bat_charging">Charging</string>
+    <string name="bat_losing">Plugged in, level dropping</string>
     <string name="bat_plugged">Plugged in, not charging</string>
     <string name="bat_on">On battery</string>
     <string name="bat_state">State</string>
@@ -92,6 +93,7 @@
     <string name="bat_cold">Very cold: do not charge it before it warms up</string>
     <string name="bat_low">Low: plug it in soon</string>
     <string name="bat_slow">Slow charge: use a stronger charger or another cable</string>
+    <string name="bat_drain">The phone uses more than it receives: use a stronger charger or another cable</string>
     <string name="bat_who">See what uses the battery</string>
     <string name="bat_awake">Apps never put to sleep</string>
     <string name="bat_awake_why">They may run at any time. Keep only the ones you count on.</string>

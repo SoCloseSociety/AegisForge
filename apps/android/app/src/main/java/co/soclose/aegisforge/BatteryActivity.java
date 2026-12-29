@@ -63,15 +63,16 @@ public class BatteryActivity extends BaseActivity {
     private void show() {
         BatteryInfo b = BatteryReader.read(this);
         level.setText(Words.pct(b.pct));
-        advice.setText(Words.advice(this, b));
         List<History.Row> past = History.record(this, DeviceStats.read(this), b);
+        advice.setText(Words.advice(this, b));      // after the history: it knows if the level rises
+        int ma = b.currentMa();
+        currentLeft = b.charging && (currentLeft || (ma < 0 && ma != Integer.MIN_VALUE));
         if (past.size() != drawn) { drawn = past.size(); curve(past); }
         readings.removeAllViews();
-        String state = getString(b.charging ? R.string.bat_charging : b.plugged ? R.string.bat_plugged : R.string.bat_on);
+        String state = getString(b.losing() ? R.string.bat_losing : b.charging ? R.string.bat_charging : b.plugged ? R.string.bat_plugged : R.string.bat_on);
         add(R.string.bat_state, state);
-        if (b.msToFull > 0) add(R.string.bat_full_in, duration(b.msToFull));
+        if (b.showsFullIn(currentLeft)) add(R.string.bat_full_in, duration(b.msToFull));
         add(R.string.bat_temp, b.hasTemp() ? String.format(Locale.getDefault(), "%.1f °C", b.tempTenths / 10f) : "--");
-        int ma = b.currentMa();
         add(R.string.bat_current, ma == Integer.MIN_VALUE ? "--" : (ma > 0 ? "+" : "") + ma + " mA");
         add(R.string.bat_health, health(b.health));
         int full = b.fullMah();
@@ -80,6 +81,8 @@ public class BatteryActivity extends BaseActivity {
     }
 
     private int drawn = -1;
+    /** A current was seen leaving the battery since it was plugged in: kept, so the line does not blink. */
+    private boolean currentLeft;
 
     private void curve(List<History.Row> past) {
         curve.removeAllViews();

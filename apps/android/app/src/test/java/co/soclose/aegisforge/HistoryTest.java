@@ -40,6 +40,63 @@ public class HistoryTest {
         assertEquals(1, l.size());
     }
 
+    private static BatteryInfo plugged(int pct, int... minutesAgoThenPct) {
+        List<History.Row> l = new ArrayList<>();
+        long now = 1_000_000_000L;
+        for (int i = 0; i < minutesAgoThenPct.length; i += 2) {
+            History.Row r = at(now - minutesAgoThenPct[i] * 60_000L, Math.abs(minutesAgoThenPct[i + 1]));
+            r.charging = minutesAgoThenPct[i + 1] > 0;      // a negative level: it was unplugged then
+            l.add(r);
+        }
+        BatteryInfo b = new BatteryInfo();
+        b.pct = pct; b.charging = b.plugged = true; b.msToFull = 306 * 60_000L;
+        History.follow(l, b, now);
+        return b;
+    }
+
+    @Test public void the_level_is_followed_since_the_plug() {
+        BatteryInfo b = plugged(50, 60, 53, 45, 52, 15, 51, 0, 50);
+        assertEquals(-2, b.gainPts);                     // 45 minutes are enough, the rest is older
+        assertTrue(b.losing());
+        assertEquals(10, plugged(60, 90, -70, 30, 50).gainPts);     // starts at the plug, not before
+        assertEquals(-2, plugged(50, 100, 52).gainPts);  // Android may delay a reading
+    }
+
+    @Test public void no_conclusion_without_proof() {
+        assertEquals(0, plugged(50).gainMs);
+        assertEquals(0, plugged(50, 19, 52).gainMs);                // too early
+        assertEquals(0, plugged(50, 121, 52).gainMs);               // a hole
+        assertEquals(0, plugged(50, 40, 52, 10, -51).gainMs);       // unplugged ten minutes ago
+        assertEquals(0, plugged(50, 45, 52, 15, 48).gainMs);        // went down, coming back up
+        BatteryInfo b = new BatteryInfo();
+        b.pct = 50;                                      // not charging: nothing to follow
+        List<History.Row> l = new ArrayList<>();
+        l.add(at(0, 60));
+        History.follow(l, b, 30 * 60_000L);
+        assertEquals(0, b.gainMs);
+    }
+
+    @Test public void full_in_is_only_said_when_the_level_agrees() {
+        assertFalse(plugged(50, 45, 52).showsFullIn(false));        // the Fold on a weak USB port
+        assertFalse(plugged(50, 45, 50).showsFullIn(false));
+        assertFalse(plugged(51, 45, 50).showsFullIn(false));        // 1 point in 45 min is not 5 hours
+        assertTrue(plugged(57, 45, 50).showsFullIn(true));          // it does rise: the current's sign lied
+        assertTrue(plugged(50).showsFullIn(false));
+        assertFalse(plugged(50).showsFullIn(true));                 // no history yet, current going out
+    }
+
+    @Test public void a_charge_that_gives_nothing_gets_its_advice() {
+        assertEquals(BatteryInfo.Advice.LOSING, plugged(50, 45, 52).advice());
+        BatteryInfo flat = plugged(50, 45, 50);
+        flat.msToFull = 50 * 60_000L;                    // Android promises a fast charge
+        assertEquals(BatteryInfo.Advice.SLOW_CHARGE, flat.advice());
+        flat.pct = 85;                                   // many phones hold at 80 or 85 on purpose
+        assertEquals(BatteryInfo.Advice.NONE, flat.advice());
+        BatteryInfo hot = plugged(50, 45, 52);
+        hot.tempTenths = 460;
+        assertEquals(BatteryInfo.Advice.VERY_HOT, hot.advice());
+    }
+
     @Test public void an_unread_value_gives_no_point() {
         List<History.Row> l = new ArrayList<>();
         l.add(at(1, -1)); l.add(at(2, 40)); l.add(at(3, 41));

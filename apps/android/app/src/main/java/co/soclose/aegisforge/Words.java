@@ -42,6 +42,7 @@ final class Words {
             case HOT: return c.getString(R.string.bat_hot);
             case COLD: return c.getString(R.string.bat_cold);
             case LOW: return c.getString(R.string.bat_low);
+            case LOSING: return c.getString(R.string.bat_drain);
             case SLOW_CHARGE: return c.getString(R.string.bat_slow);
             default: return c.getString(R.string.bat_fine);
         }

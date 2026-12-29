@@ -15,8 +15,27 @@ public final class BatteryInfo {
     /** Average or present current in microamperes; MIN_VALUE when not read. */
     public int currentUa = Integer.MIN_VALUE;
     public long chargeUah = UNKNOWN, msToFull = UNKNOWN;
+    /** What the level really did since it was plugged in; gainMs is 0 while it is too early to say. */
+    public int gainPts;
+    public long gainMs;
 
-    public enum Advice { NONE, HOT, VERY_HOT, COLD, WORN_OUT, SLOW_CHARGE, LOW }
+    public enum Advice { NONE, HOT, VERY_HOT, COLD, WORN_OUT, LOSING, SLOW_CHARGE, LOW }
+
+    /** Plugged in, "charging", and the level still goes down: the phone uses more than it gets. */
+    public boolean losing() { return charging && gainMs > 0 && gainPts < 0; }
+
+    /**
+     * Is Android's "full in" worth showing? It only counts on the charger, so it promises an
+     * hour even while the level drops. The level decides once it has been followed long enough;
+     * before that, a current seen leaving the battery is enough to keep quiet.
+     */
+    public boolean showsFullIn(boolean sawCurrentLeave) {
+        if (!charging || msToFull <= 0) return false;
+        if (gainMs <= 0) return !sawCurrentLeave;
+        if (gainPts < 0) return false;
+        // one more point than seen: the level is rounded, the charge may be about to gain it
+        return (100L - pct) * gainMs / (gainPts + 1) <= msToFull * 3 / 2;
+    }
 
     public boolean hasTemp() { return tempTenths != Integer.MIN_VALUE; }
 
@@ -39,6 +58,7 @@ public final class BatteryInfo {
      *  More than 4 minutes per point is a weak charger (a normal one needs 1 to 2). */
     boolean slowCharge() {
         if (!charging || pct < 0 || pct >= 80) return false;     // the last part is slow on purpose
+        if (gainMs >= 30 * 60_000L && gainPts == 0) return true;  // half an hour for nothing
         if (msToFull > 0) return msToFull / (100 - pct) > 4 * 60_000L;
         int ma = currentMa();
         return ma > 0 && ma < 500;
@@ -51,6 +71,7 @@ public final class BatteryInfo {
         if (hasTemp() && tempTenths >= 400) return Advice.HOT;
         if (health == COLD || (hasTemp() && tempTenths <= 0)) return Advice.COLD;
         if (!plugged && pct >= 0 && pct < 20) return Advice.LOW;
+        if (losing()) return Advice.LOSING;
         if (slowCharge()) return Advice.SLOW_CHARGE;
         return Advice.NONE;
     }

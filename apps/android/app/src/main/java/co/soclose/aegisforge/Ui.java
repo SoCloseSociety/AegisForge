@@ -190,7 +190,7 @@ final class Ui {
             t.setBackgroundResource(n == chosen ? R.drawable.tile_on : R.drawable.tile_bg);
             t.setSelected(n == chosen);
             t.setOnClickListener(v -> pick.accept(k));
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, H, 1f);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(H, H, 1f);  // from its own width: no word cut in two
             if (n > 0) p.setMarginStart(dp(8));
             r.addView(t, p);
         }
@@ -218,7 +218,12 @@ final class Ui {
     LinearLayout reading(CharSequence name, CharSequence value) {
         TextView v = strong(value, 15);
         v.setTypeface(Typeface.MONOSPACE);
-        LinearLayout r = line(body(name), v);
+        v.setGravity(Gravity.END);
+        LinearLayout r = row();
+        r.addView(body(name));                 // the name keeps its width, a long value goes to the line
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, H, 1f);
+        p.setMarginStart(dp(12));
+        r.addView(v, p);
         r.setPadding(0, dp(7), 0, dp(7));
         return r;
     }

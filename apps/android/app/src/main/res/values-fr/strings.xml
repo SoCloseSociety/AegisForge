@@ -70,6 +70,7 @@
     <string name="net_none">aucune connexion</string>
     <string name="net_yes">connecté</string>
     <string name="bat_charging">En charge</string>
+    <string name="bat_losing">Branché, le niveau baisse</string>
     <string name="bat_plugged">Branché, sans charge</string>
     <string name="bat_on">Sur batterie</string>
     <string name="bat_state">État</string>
@@ -91,6 +92,7 @@
     <string name="bat_cold">Très froide : ne la chargez pas avant qu\'elle se réchauffe</string>
     <string name="bat_low">Faible : branchez-la bientôt</string>
     <string name="bat_slow">Charge lente : prenez un chargeur plus puissant ou un autre câble</string>
+    <string name="bat_drain">Le téléphone consomme plus qu\'il ne reçoit : prenez un chargeur plus puissant ou un autre câble</string>
     <string name="bat_who">Voir ce qui consomme</string>
     <string name="bat_awake">Applications jamais mises en veille</string>
     <string name="bat_awake_why">Elles peuvent tourner à tout moment. Gardez seulement celles dont vous avez besoin.</string>
