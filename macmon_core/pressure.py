@@ -27,7 +27,10 @@ WITH A JUDGE. Where another tool of the machine already decides what may wait,
 ``--judge PROGRAM`` makes this one the safety net. ``PROGRAM pausable UNIT`` is
 asked before every pause: 0 = declared as able to wait, paused as above; 1 = not
 declared, only when the machine is about to stop (``DIRE_*``), one group at a
-time; anything else, no program or no answer within ``JUDGE_S`` = never.
+time; anything else, no program or no answer within ``JUDGE_S`` = never. The
+question is put as soon as memory gets short, and an answer serves ``FRESH_S``:
+when everything stalls it may be too late to start a program. As a last resort
+an answer of less than ``STALE_S`` still counts.
 ``--peer FILE`` is that tool's state: a group listed in its ``en_pause`` belongs
 to it until ``jusqu_a``, even if the tool is gone since.
 
@@ -65,6 +68,8 @@ COOLDOWN_S = 120                    # a resumed group runs at least this long
 DIRE_RAM = 0.03                     # with a judge, what it takes to pause undeclared work: this little RAM...
 DIRE_FULL, DIRE_S = 25.0, 30        # ...or everything waiting for memory this much, for this long
 JUDGE_S = 2.0
+ASK_FULL, ASK_RAM = 5.0, 0.10       # from here the questions are put, before any pause is needed
+FRESH_S, STALE_S = 10, 30
 JUDGE_MAX = 4                       # groups asked about per step: a step must stay short
 OOM_ADJ = 600
 STRAIN = 5.0                        # stall share from which the clean-up starts, before any pause
@@ -92,13 +97,13 @@ class Host:
         self.slice, self.root, self.uid, self.relief_unit = slice_, root, os.getuid(), relief
         self.judge, self.peer = judge, peer
 
-    def verdict(self, unit: str) -> int:
-        """0 = may wait, 1 = nobody said so, 2 = never (also when there is no clear answer)."""
+    def verdict(self, unit: str) -> int | None:
+        """0 = may wait, 1 = nobody said so, 2 = never; None = no answer."""
         try:
             rc = subprocess.run([self.judge, "pausable", unit], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, timeout=JUDGE_S).returncode
         except (OSError, subprocess.SubprocessError):
-            return 2
+            return None
         return rc if rc in (0, 1) else 2
 
     def theirs(self, now: float) -> set[str]:
@@ -276,6 +281,7 @@ class Regulator:
         self.sent: dict[str, float] = {}
         self.held: dict[tuple[int, int], int] = {}
         self.dire = None                    # start of the stretch above DIRE_FULL
+        self.known: dict[str, tuple[int, float]] = {}       # the last answer of the judge, and when
         self.forced: set[str] = set()       # paused as a last resort, against no declaration
 
     def _say(self, kind, now, **kw):
@@ -307,19 +313,29 @@ class Regulator:
         for u in list(self.frozen):
             self.resume(u, now, why)
 
+    def _ask(self, can: list[str], weight, now: float):
+        """Put the question for the biggest groups, before the answers are too old to serve at the next step."""
+        for u in sorted(can, key=weight, reverse=True)[:JUDGE_MAX]:
+            if u in self.known and now - self.known[u][1] < FRESH_S - TICK_S:
+                continue
+            v = self.h.verdict(u)
+            if v is not None:               # no answer: the last one keeps ageing
+                self.known[u] = (v, now)
+
     def _choose(self, can: list[str], weight, m: dict, now: float) -> str | None:
         """The group to pause: the biggest, or with a judge the biggest it allows."""
         can = sorted(can, key=weight, reverse=True)
         if not getattr(self.h, "judge", ""):
             return can[0] if can else None
-        spare = None
-        for u in can[:JUDGE_MAX]:
-            v = self.h.verdict(u)
-            if v == 0:
-                return u
-            if v == 1 and spare is None:
-                spare = u
         last = m["ram"] < DIRE_RAM or (self.dire is not None and now - self.dire >= DIRE_S)
+        said = {}
+        for u in can[:JUDGE_MAX]:
+            v, at = self.known.get(u, (None, 0))
+            if v is not None and now - at < (STALE_S if last else FRESH_S):
+                said.setdefault(v, u)
+        if 0 in said:
+            return said[0]
+        spare = said.get(1)
         if spare is None or not last or self.forced & set(self.frozen):
             return None
         self.forced.add(spare)
@@ -383,8 +399,10 @@ class Regulator:
         # 3. pause / resume
         m = self.h.memory()
         short = m["ram"] < FREE_MIN and m["swap"] < FREE_MIN
-        stalled = m["full"] >= FULL_HIGH or short
-        self.calm = self.calm + 1 if m["full"] <= FULL_LOW and (m["ram"] >= FREE_OK or m["swap"] >= FREE_OK) else 0
+        judge = getattr(self.h, "judge", "")
+        out = bool(judge) and m["ram"] < DIRE_RAM       # agreed with the judge: enough by itself, whatever the swap
+        stalled = m["full"] >= FULL_HIGH or short or out
+        self.calm = self.calm + 1 if m["full"] <= FULL_LOW and not out and (m["ram"] >= FREE_OK or m["swap"] >= FREE_OK) else 0
         self.since = (self.since or now) if stalled else None
         self.dire = (self.dire or now) if m["full"] >= DIRE_FULL else None
         theirs = self.h.theirs(now) if getattr(self.h, "peer", "") else set()
@@ -393,12 +411,17 @@ class Regulator:
         for u, t in list(self.frozen.items()):
             if now - t >= PAUSE_MAX_S and u not in theirs:      # theirs too: they resume it, or we do when their time is up
                 self.resume(u, now, "time limit")
-        if stalled:
+        self.known = {u: k for u, k in self.known.items() if u in units}
+        if stalled or (judge and (m["full"] >= ASK_FULL or m["ram"] < ASK_RAM)):
             running = sorted((u for u in units if u not in self.frozen), key=self.first.get)
             can = [u for u in running[1:] if u not in theirs and now - self.thawed.get(u, -1e9) >= COOLDOWN_S
                    and not any(procs[p]["name"] in NO_PAUSE for p in units[u]) and movable(units[u], procs)]
+
             def weight(u):
                 return sum(procs[p]["rss"] for p in units[u])
+            if judge:
+                self._ask(can, weight, now)
+        if stalled:
             u = self._choose(can, weight, m, now)
             if u:
                 self.frozen[u] = now

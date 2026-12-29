@@ -548,8 +548,8 @@ def test_the_real_judge(tmp_path, monkeypatch):
     j.write_text('#!/bin/sh\n[ "$1" = pausable ] || exit 9\ncase $2 in yes) exit 0;; no) exit 1;; slow) exec sleep 5;; *) exit 7;; esac\n')
     j.chmod(0o755)
     h = pr.Host(judge=str(j))
-    assert [h.verdict(u) for u in ("yes", "no", "never", "slow")] == [0, 1, 2, 2]
-    assert pr.Host(judge=str(tmp_path / "absent")).verdict("yes") == 2
+    assert [h.verdict(u) for u in ("yes", "no", "never", "slow")] == [0, 1, 2, None]
+    assert pr.Host(judge=str(tmp_path / "absent")).verdict("yes") is None
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -558,3 +558,67 @@ def test_the_real_judge(tmp_path, monkeypatch):
 def test_the_state_of_the_other_tool(tmp_path, text, expected):
     (tmp_path / "s.json").write_text(text)
     assert pr.Host(root=str(tmp_path), peer="/s.json").theirs(100) == expected
+
+
+BUILDING = {"full": 5.0, "ram": .3, "swap": .5}
+
+
+@pytest.mark.parametrize("mem, asked", [(OK, False), ({**BUILDING, "full": 4.9}, False), (BUILDING, True), ({**OK, "ram": .09}, True)])
+def test_the_judge_is_asked_while_memory_gets_short_not_before(mem, asked):
+    h = judged({"b.scope": 0}, mem)
+    pr.Regulator(h).step(1000.0)
+    assert bool(h.asked) is asked and h.did("freeze") == []
+
+
+def silent_after(verdict, wait, mem):
+    """The judge answers once while pressure builds, then never again; the stall comes ``wait`` seconds later."""
+    h = judged({"b.scope": verdict}, BUILDING, units=("b.scope",))
+    reg = pr.Regulator(h)
+    reg.step(1000.0)
+    h.verdict = lambda u: None
+    h.mem = mem
+    reg.step(1000.0 + wait)
+    return h.did("freeze")
+
+
+END = {"full": 15.0, "ram": .02, "swap": .1}
+
+
+@pytest.mark.parametrize("verdict, wait, mem, paused", [
+    (0, 9, TIGHT, True), (0, 10, TIGHT, False), (0, 29, END, True), (0, 30, END, False),
+    (1, 9, TIGHT, False), (1, 29, END, True), (1, 30, END, False), (2, 9, END, False), (2, 29, END, False), (2, 40, END, False)])
+def test_an_old_answer_serves_only_so_long(verdict, wait, mem, paused):
+    assert bool(silent_after(verdict, wait, mem)) is paused
+
+
+def test_a_new_no_replaces_an_older_yes():
+    h = judged({"b.scope": 0}, BUILDING, units=("b.scope",))
+    reg = pr.Regulator(h)
+    reg.step(1000.0)
+    h.verdict = lambda u: 2
+    h.mem = END
+    reg.step(1005.0)
+    assert h.did("freeze") == []
+
+
+def test_a_judge_that_never_answers_pauses_nothing_and_is_asked_once_per_group_and_step():
+    h = judged({}, END)
+    h.verdict = lambda u: h.asked.append(u)
+    run(pr.Regulator(h), 10)
+    assert h.did("freeze") == [] and len(h.asked) == 20
+
+
+def test_without_a_judge_nobody_is_asked():
+    h = two()
+    h.verdict = lambda u: pytest.fail("asked")
+    pr.Regulator(h).step(1000.0)
+    assert h.did("freeze") == ["b.scope"]
+
+
+def test_almost_no_memory_is_enough_even_with_free_swap_and_no_stall_yet():
+    h = judged({"b.scope": 1}, {"full": 0.0, "ram": .029, "swap": .9}, units=("b.scope",))
+    run(pr.Regulator(h), 10)
+    assert h.did("freeze") == ["b.scope"] and h.did("thaw") == []
+    h = two(mem={"full": 0.0, "ram": .029, "swap": .9})          # no judge: as before
+    pr.Regulator(h).step(1000.0)
+    assert h.did("freeze") == []
