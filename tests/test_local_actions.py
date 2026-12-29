@@ -100,6 +100,24 @@ def test_surface_and_bodies_are_bounded(srv):
     assert code == 500 and "boom" in body
 
 
+def test_a_refusal_reads_the_body_first(srv):
+    """Closing with unread bytes makes Windows drop the answer the page is waiting for."""
+    import socket
+    port, token, _ = srv
+    big = b"x" * (local_actions.MAX_BODY * 2)
+    for name, tok, code in (("process_guard", token, 400), ("__init__", token, 404), ("ping", "bad", 403)):
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as c:
+            c.sendall((f"POST {local_actions.PREFIX}{name} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
+                       f"Origin: http://127.0.0.1:{port}\r\nSec-Fetch-Site: same-origin\r\n{local_actions.HEADER}: {tok}\r\n"
+                       f"Content-Length: {len(big)}\r\n\r\n").encode())
+            c.settimeout(0.2)
+            with pytest.raises(TimeoutError):      # no answer while the body is still on its way
+                c.recv(1)
+            c.settimeout(5)
+            c.sendall(big)
+            assert f" {code} ".encode() in c.recv(200)
+
+
 def test_every_listed_method_is_a_real_public_one():
     public = {n for n in dir(app_api.Api) if not n.startswith("_") and callable(getattr(app_api.Api, n))}
     assert set(local_actions.METHODS) == public

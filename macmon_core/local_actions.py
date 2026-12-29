@@ -24,6 +24,7 @@ import os
 import re
 import secrets
 import threading
+import time
 
 HEADER = "X-Aegis-Actions"
 PREFIX = "/api/act/"
@@ -127,7 +128,13 @@ def register(app_webui, api=None) -> str:
             """Read what the caller sent before refusing it: Windows drops the answer otherwise."""
             try:
                 self.connection.settimeout(2)
-                self.rfile.read(min(MAX_BODY, max(0, int(self.headers.get("Content-Length") or 0))))
+                left = min(4 * MAX_BODY, max(0, int(self.headers.get("Content-Length") or 0)))
+                end = time.monotonic() + 2          # a caller that drips cannot hold the thread
+                while left > 0 and time.monotonic() < end:
+                    got = len(self.rfile.read1(min(left, 65536)))
+                    if not got:
+                        break
+                    left -= got
             except (OSError, ValueError):
                 pass
 
@@ -145,10 +152,13 @@ def register(app_webui, api=None) -> str:
                 return self._reply(403, {"ok": False, "detail": "forbidden: " + why})
             name = path[len(PREFIX):]
             if not re.fullmatch(r"[a-z_]{1,40}", name) or name not in METHODS:
+                self.close_connection = True
+                self._drain()
                 return self._reply(404, {"ok": False, "detail": "unknown action"})
             try:
                 n = int(self.headers.get("Content-Length") or 0)
                 if not 0 <= n <= MAX_BODY:
+                    self._drain()
                     raise ValueError("body too large")
                 args = json.loads(self.rfile.read(n) or b"[]")
                 if not isinstance(args, list) or len(args) > METHODS[name]:
