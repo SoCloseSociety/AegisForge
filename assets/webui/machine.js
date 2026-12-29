@@ -156,7 +156,7 @@ function paintInspector() {
 function paintVerdict() {
   const sev = overallSeverity(), w = mzWorst(), bad = mzTone(w);
   const top = mc.findings[0];
-  if (bad && sev !== "ok") show($("verdict"), h("span", null, mzName(w)), ": ", h("span", null, mzSay(w)));
+  if (bad && sev !== "ok") show($("verdict"), h("span", null, mzName(w)), i18n.lang === "fr" ? "\u00a0: " : ": ", h("span", null, mzSay(w)));
   else $("verdict").textContent = sev === "ok" ? "Everything is fine." : top ? "Something is changing: see the details below." : "Worth a look.";
   $("verdict").className = "verdict sev-" + sev;
 }

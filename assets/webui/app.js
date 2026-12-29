@@ -595,7 +595,7 @@ views.docker = { enter() { loadDocker(); } };
 const cutNote = (d) => d.partial ? h("div", { class: "muted" }, "Stopped after one minute, so this is a minimum. Choose a smaller folder for the exact figure.") : null;
 // ── Disk: usage + big files (+ reveal) ──────────────────────────────────
 function diskIdle() {
-  show($("disk-usage"), emptyState("folder", "Analyze a folder", "See which folders take the most space. A big folder can take a minute or two."));
+  show($("disk-usage"), emptyState("folder", "Analyze a folder", "See which folders take the most space. A big folder can take a minute."));
   show($("big-files"), emptyState("search", "Find big files", "Looks in the same folder as above."));
 }
 async function loadDisk() {
