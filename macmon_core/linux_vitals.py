@@ -12,8 +12,10 @@ Read-only, stdlib only, ``root`` / ``statvfs`` injectable for the tests.
 """
 from __future__ import annotations
 
+import glob
 import os
 import re
+import time
 
 REAL_FS = {"ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "zfs", "bcachefs", "jfs", "exfat", "ntfs", "ntfs3",
            "vfat", "fuseblk"}
@@ -219,6 +221,57 @@ def psi(root: str = "/") -> dict:
         if vals:
             out[res] = {"some": vals.get("some", 0.0), "full": vals.get("full", 0.0)}
     return out
+
+
+def busiest(root: str = "/", key: str = "io", sample_s: float = 0.5, top: int = 3) -> list[str]:
+    """The programs that use the disk (or the processor) most right now, by name."""
+    def read() -> dict:
+        out: dict = {}
+        for d in glob.glob(os.path.join(root, "proc/[0-9]*")):
+            pid = os.path.basename(d)
+            stat = _read(root, f"/proc/{pid}/stat")
+            name, rest = stat[stat.find("(") + 1:stat.rfind(")")], stat[stat.rfind(")") + 2:].split()
+            if len(rest) < 13:
+                continue
+            if key == "io":
+                got = re.findall(r"^(?:read|write)_bytes: (\d+)", _read(root, f"/proc/{pid}/io"), re.M)
+                val = sum(map(int, got))
+            else:
+                val = int(rest[11]) + int(rest[12])
+            out[pid] = (name, val)
+        return out
+    before = read()
+    time.sleep(sample_s)
+    used: dict = {}
+    for pid, (name, val) in read().items():
+        if pid in before and val > before[pid][1]:
+            used[name] = used.get(name, 0) + val - before[pid][1]
+    return sorted(used, key=used.get, reverse=True)[:top]
+
+
+def wait_rows(load5: float, cores: int, root: str = "/", who=busiest) -> list[dict]:
+    """Processor and disk, judged by the time programs really waited for them;
+    [] without PSI. A long queue of low-priority work is not a slow machine."""
+    p = psi(root)
+    if "cpu" not in p:
+        return []
+    cpu, io = p["cpu"]["some"], p.get("io", {})
+    def names(key):  # noqa: E306
+        got = who(root, key)
+        return f"; busiest: {', '.join(got)}" if got else ""
+    st = "fail" if cpu >= 80 else "warn" if cpu >= 40 else "pass"
+    rows = [{"name": "CPU Pressure", "status": st,
+             "detail": f"something waited for a core {cpu:.0f}% of the last minute (load {load5:.1f} on {cores} cores)"
+                       + (names("cpu") if st != "pass" else ""),
+             "fix_hint": "Too much runs at once: `aegis ps --sort cpu` shows what", "value": cpu}]
+    if io:
+        full, some = io["full"], io["some"]
+        st = "fail" if full >= 40 else "warn" if full >= 15 or some >= 40 else "pass"
+        rows.append({"name": "Disk Pressure", "status": st,
+                     "detail": f"everything waited for the disk {full:.0f}% of the last minute"
+                               + (names("io") if st != "pass" else ""),
+                     "fix_hint": "One heavy copy, backup or scan at a time", "value": full})
+    return rows
 
 
 def swap_info(root: str = "/") -> dict:

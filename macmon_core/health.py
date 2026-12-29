@@ -153,6 +153,12 @@ def _run_all_checks() -> list[dict]:
         "fix_hint": "Too much runs at once: `aegis ps --sort cpu` shows what",
         "value": load_ratio,
     })
+    if IS_LINUX:      # the queue length says little: the kernel measures the wait itself
+        try:
+            from . import linux_vitals
+            checks[-1:] = linux_vitals.wait_rows(load5, cpu_count) or checks[-1:]
+        except Exception:
+            pass
 
     # Broken startup items (macOS only -- launchctl/LaunchAgents)
     if IS_MAC:
@@ -325,29 +331,8 @@ def _check_broken_startups() -> int:
 
 
 def _estimate_node_modules() -> int:
-    count = 0
-    deadline = time.time() + 10  # wall-clock cap
-    search_dirs = [
-        Path.home() / "Projects", Path.home() / "Documents",
-        Path.home() / "Developer", Path.home() / "dev",
-    ]
-    for base in search_dirs:
-        if not base.exists():
-            continue
-        try:
-            for root, dirs, _ in os.walk(base):
-                if time.time() > deadline:
-                    return count
-                if "node_modules" in dirs:
-                    count += 1
-                    dirs.remove("node_modules")  # do not descend into it
-                if ".git" in dirs:
-                    dirs.remove(".git")
-                if count >= 100:
-                    return count
-        except (OSError, PermissionError):
-            continue
-    return count
+    from .gc import _project_bases, _walk_projects
+    return len(_walk_projects(_project_bases(), 10.0)["node_modules"])
 
 
 def _check_docker_usage():

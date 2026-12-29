@@ -78,7 +78,8 @@ def _defaults() -> dict:
         },
         "cleaner": {"log_max_age_days": 7, "stale_project_days": 14, "safe_delete": True},
         "privacy": {"shell_history_keep_lines": 0},
-        "gc": {"node_modules_stale_days": 14, "venv_stale_days": 14, "docker_image_stale_days": 30},
+        "gc": {"node_modules_stale_days": 14, "venv_stale_days": 14, "docker_image_stale_days": 30,
+               "project_dirs": []},
         "focus_mode": {
             "essential_apps": ["code", "claude", "kitty", "iterm2", "terminal"],
             "kill_on_focus": ["spotify", "slack", "discord", "zoom", "teams"],

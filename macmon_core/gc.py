@@ -2,8 +2,11 @@
 
 import json
 import os
+import queue
 import shutil
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from rich.panel import Panel
@@ -11,7 +14,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
 from .config import load_config
-from .platform_compat import prune_junctions, trash_refusal
+from .platform_compat import IS_LINUX, prune_junctions, trash_refusal
 from .utils import (
     confirm_action,
     console,
@@ -152,34 +155,20 @@ def run_gc(
                     categories.append({"name": "pip cache", "size": s, "count": 1, "paths": [str(pip_cache)], "action": "delete"})
                     break
 
-        # Stale node_modules
-        progress.update(task, description="Scanning stale node_modules...")
-        nm_result = _find_stale_node_modules(nm_stale)
-        if nm_result["size"] > 0:
-            categories.append(nm_result)
-
-        # Stale venvs
-        progress.update(task, description="Scanning stale venvs...")
-        venv_result = _find_stale_venvs(venv_stale)
-        if venv_result["size"] > 0:
-            categories.append(venv_result)
-
-        # __pycache__
-        progress.update(task, description="Scanning __pycache__...")
-        pycache_result = _find_pycache()
-        if pycache_result["size"] > 0:
-            categories.append(pycache_result)
-
-        # Homebrew
-        progress.update(task, description="Checking Homebrew...")
-        brew_result = _check_homebrew()
-        if brew_result:
-            categories.append(brew_result)
-
-        # Docker
-        progress.update(task, description="Checking Docker...")
-        docker_results = _check_docker()
-        categories.extend(docker_results)
+        # The projects, Docker and the big stores wait on different things: together
+        progress.update(task, description="Scanning projects, Docker and tool stores...")
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            docker, stores = pool.submit(_check_docker), pool.submit(_find_stores)
+            tree = _walk_projects(_project_bases(gc_cfg.get("project_dirs") or ()))
+            for found in (_find_stale_node_modules(nm_stale, tree), _find_stale_venvs(venv_stale, tree),
+                          _find_pycache(tree)):
+                if found["size"] > 0:
+                    categories.append(found)
+            brew_result = _check_homebrew()
+            if brew_result:
+                categories.append(brew_result)
+            categories.extend(docker.result())
+            stores = stores.result()
 
         # .DS_Store
         progress.update(task, description="Scanning .DS_Store files...")
@@ -215,7 +204,7 @@ def run_gc(
         progress.remove_task(task)
 
     if json_out:
-        console.print_json(json.dumps(categories, default=str))
+        console.print_json(json.dumps(categories + stores, default=str))
         return
 
     # Display
@@ -223,7 +212,7 @@ def run_gc(
     total_count = sum(c["count"] for c in categories)
 
     table = Table(title="Dev Garbage Summary", border_style="yellow")
-    table.add_column("Category", style="cyan", width=35)
+    table.add_column("Category", style="cyan", overflow="fold")
     table.add_column("Items", justify="right", width=8)
     table.add_column("Size", justify="right", width=12)
 
@@ -232,6 +221,17 @@ def run_gc(
 
     table.add_row("[bold]TOTAL[/]", f"[bold]{total_count}[/]", f"[bold]{format_size(total_size)}[/]")
     console.print(table)
+
+    if not tree["complete"]:
+        console.print("[yellow]The projects were not all visited in time: there may be more.[/]")
+    if stores:
+        kept = Table(title="Kept: big stores of your tools (never removed here)", border_style="dim")
+        for col, kw in (("Store", {"overflow": "fold"}), ("Size", {"justify": "right"}),
+                        ("To make room", {"overflow": "fold"})):
+            kept.add_column(col, **kw)
+        for c in sorted(stores, key=lambda x: x["size"], reverse=True):
+            kept.add_row(c["name"], format_size(c["size"]), c["hint"])
+        console.print(kept)
 
     if scan or total_size == 0:
         if total_size == 0:
@@ -405,128 +405,176 @@ def _search_bases(*names: str) -> list[Path]:
     return bases
 
 
-def _find_stale_node_modules(stale_days: int) -> dict:
-    cutoff = time.time() - (stale_days * 86400)
-    total_size = 0
-    count = 0
-    paths = []
+def _data_volumes() -> list[str]:
+    """The fixed disks of a Linux machine, the system one apart."""
+    if not IS_LINUX:
+        return []
+    try:
+        from . import linux_vitals
+        return [v["mp"] for v in linux_vitals.volumes() if v["mp"] != "/" and not v["tmpfs"] and not v["removable"]]
+    except Exception:
+        return []
 
-    # Search common project directories
-    search_dirs = _search_bases("Projects", "Documents", "Desktop", "Developer",
-                                "dev", "code", "src", "work", "repos")
 
-    activity_markers = ["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", ".git/HEAD"]
-
-    for base in search_dirs:
-        if not base.exists():
-            continue
+def _project_bases(extra=(), home: Path = None, volumes=None) -> list[Path]:
+    """Where projects live: the usual folders, those named in the configuration
+    (``gc.project_dirs``), and any visible folder of the home or of a data disk
+    that holds a git repository at most two levels down."""
+    home = home or Path.home()
+    volumes = _data_volumes() if volumes is None else volumes
+    names = [str(Path(os.path.expanduser(str(x)))) for x in extra]
+    names += ["Projects", "Documents", "Desktop", "Developer", "dev", "code", "src", "work", "repos"]
+    for parent in [home, *map(Path, volumes)]:
         try:
-            for root, dirs, _files in os.walk(base):
-                prune_junctions(root, dirs)
-                if ".git" in dirs:
-                    dirs.remove(".git")
-                prune_dataless(root, dirs)
-                if "node_modules" not in dirs:
+            kids = sorted(parent.iterdir())
+        except OSError:
+            continue
+        for d in kids:
+            if d.name.startswith(".") or d.name in _NOT_PROJECTS or d.is_symlink() or os.path.ismount(d):
+                continue
+            try:
+                if parent != home and d.samefile(home.parent):     # /home itself, bind-mounted from that disk
                     continue
-                # Never descend into node_modules -- also skips nested node_modules
-                dirs.remove("node_modules")
-                project = Path(root)
-                nm = project / "node_modules"
-                if nm.is_symlink() or not (project / "package.json").exists():
-                    continue
-                # Stale only if ALL activity signals are older than cutoff
-                signals = [project] + [project / m for m in activity_markers]
-                if _latest_mtime(signals) < cutoff and not _project_active(project, cutoff):
-                    s = dir_size(nm)
-                    total_size += s
-                    count += 1
-                    paths.append(str(nm))
-                if count >= 100:  # Safety limit
-                    break
-        except (OSError, PermissionError):
-            continue
-
-    return {"name": f"Stale node_modules (>{stale_days}d)", "size": total_size, "count": count, "paths": paths, "action": "delete", "stale_cutoff": cutoff}
+                if d.is_dir() and _holds_repo(d):
+                    names.append(str(d))
+            except OSError:
+                continue
+    return _search_bases(*names)
 
 
-def _find_stale_venvs(stale_days: int) -> dict:
+_NOT_PROJECTS = {"Library", "AppData", "Applications", "NAS", "lost+found", "snap"}
+
+
+def _holds_repo(d: Path, depth: int = 2) -> bool:
+    if (d / ".git").exists():
+        return True
+    if depth <= 0:
+        return False
+    try:
+        with os.scandir(d) as it:
+            subs = [Path(e.path) for e in it if e.is_dir(follow_symlinks=False) and not e.name.startswith(".")][:200]
+    except OSError:
+        return False
+    return any(_holds_repo(x, depth - 1) for x in subs)
+
+
+def _walk_projects(bases: list[Path], budget_s: float = 60.0) -> dict:
+    """One walk for the three things a project leaves behind: {"node_modules",
+    "venvs", "pycache": folders, "complete": False when the time ran out}.
+    Never enters node_modules, a virtual environment or .git."""
+    out = {"node_modules": [], "venvs": [], "pycache": [], "complete": True}
+    end = time.monotonic() + budget_s
+    todo: queue.Queue = queue.Queue()
+    for base in bases:
+        todo.put(str(base))
+
+    def one(root: str):
+        with os.scandir(root) as it:
+            entries = list(it)
+        names = {e.name for e in entries}
+        if "pyvenv.cfg" in names and os.path.basename(root) not in _VENV_NAMES:
+            return                                  # a virtual environment under another name: its own business
+        dirs = [e.name for e in entries if e.name != ".git" and e.is_dir(follow_symlinks=False)]
+        prune_junctions(root, dirs)
+        prune_dataless(root, dirs)
+        for name in dirs:
+            d = Path(root) / name
+            if name == "node_modules":
+                if "package.json" in names:
+                    out["node_modules"].append(d)
+            elif name == "__pycache__":
+                out["pycache"].append(d)
+            elif name in _VENV_NAMES and os.path.exists(d / "pyvenv.cfg"):
+                out["venvs"].append(d)
+            else:
+                todo.put(str(d))
+
+    def work():
+        while True:
+            root = todo.get()
+            try:
+                if root is None:
+                    return
+                if time.monotonic() > end:
+                    out["complete"] = False
+                else:
+                    one(root)
+            except OSError:
+                pass
+            finally:
+                todo.task_done()
+
+    from .autotune import workers
+    pool = [threading.Thread(target=work, daemon=True, name="aegis-projects") for _ in range(workers())]
+    for t in pool:
+        t.start()
+    todo.join()
+    for _ in pool:
+        todo.put(None)
+    for k in ("node_modules", "venvs", "pycache"):
+        out[k].sort()
+    return out
+
+
+_VENV_NAMES = {".venv", "venv", "env", ".env"}
+
+
+def _category(name: str, paths: list[Path], **more) -> dict:
+    return {"name": name, "size": sum(map(dir_size, paths)), "count": len(paths), "paths": [str(p) for p in paths],
+            "action": "delete", **more}
+
+
+def _find_stale_node_modules(stale_days: int, tree: dict = None) -> dict:
     cutoff = time.time() - (stale_days * 86400)
-    total_size = 0
-    count = 0
-    paths = []
-
-    search_dirs = _search_bases("Projects", "Documents", "Desktop", "Developer", "dev", "code")
-
-    venv_names = {".venv", "venv", "env", ".env"}
-    project_markers = [".git/HEAD", "pyproject.toml", "requirements.txt", "setup.py"]
-
-    for base in search_dirs:
-        if not base.exists():
-            continue
-        try:
-            for root, dirs, _files in os.walk(base):
-                prune_junctions(root, dirs)
-                project = Path(root)
-                prune_dataless(root, dirs)
-                for name in list(dirs):
-                    if name in (".git", "node_modules"):
-                        dirs.remove(name)
-                        continue
-                    if name not in venv_names:
-                        continue
-                    d = project / name
-                    # Guard: never touch non-venv ".env" dirs
-                    if d.is_symlink() or not (d / "pyvenv.cfg").exists():
-                        continue
-                    dirs.remove(name)  # Don't descend into matched venvs
-                    # Stale only if ALL activity signals are older than cutoff
-                    signals = [project / m for m in project_markers] + [d / "bin", d / "Scripts"]
-                    latest = _latest_mtime(signals)
-                    if 0 < latest < cutoff and not _project_active(project, cutoff):
-                        s = dir_size(d)
-                        total_size += s
-                        count += 1
-                        paths.append(str(d))
-                if count >= 50:
-                    break
-        except (OSError, PermissionError):
-            continue
-
-    return {"name": f"Stale venvs (>{stale_days}d)", "size": total_size, "count": count, "paths": paths, "action": "delete", "stale_cutoff": cutoff}
+    markers = ["package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", ".git/HEAD"]
+    tree = tree or _walk_projects(_project_bases())
+    # Stale only if ALL activity signals are older than cutoff
+    stale = [d for d in tree["node_modules"]
+             if _latest_mtime([d.parent] + [d.parent / m for m in markers]) < cutoff
+             and not _project_active(d.parent, cutoff)]
+    return _category(f"Stale node_modules (>{stale_days}d)", stale, stale_cutoff=cutoff)
 
 
-def _find_pycache() -> dict:
-    total_size = 0
-    count = 0
-    paths = []
+def _find_stale_venvs(stale_days: int, tree: dict = None) -> dict:
+    cutoff = time.time() - (stale_days * 86400)
+    markers = [".git/HEAD", "pyproject.toml", "requirements.txt", "setup.py"]
+    tree = tree or _walk_projects(_project_bases())
+    stale = [d for d in tree["venvs"]
+             if 0 < _latest_mtime([d.parent / m for m in markers] + [d / "bin", d / "Scripts"]) < cutoff
+             and not _project_active(d.parent, cutoff)]
+    return _category(f"Stale venvs (>{stale_days}d)", stale, stale_cutoff=cutoff)
 
-    search_dirs = _search_bases("Projects", "Documents", "Developer", "dev", "code")
 
-    for base in search_dirs:
-        if not base.exists():
-            continue
-        try:
-            for root, dirs, _files in os.walk(base):
-                # Not inside a venv: stale ones are a category of their own (the
-                # same bytes would count twice), live ones need their bytecode.
-                dirs[:] = [d for d in dirs if d not in (".git", "node_modules")
-                           and not os.path.exists(os.path.join(root, d, "pyvenv.cfg"))]
-                prune_dataless(root, dirs)
-                if "__pycache__" in dirs:
-                    dirs.remove("__pycache__")
-                    d = Path(root) / "__pycache__"
-                    if d.is_symlink():
-                        continue
-                    s = dir_size(d)
-                    total_size += s
-                    count += 1
-                    paths.append(str(d))
-                if count >= 200:
-                    break
-        except (OSError, PermissionError):
-            continue
+def _find_pycache(tree: dict = None) -> dict:
+    tree = tree or _walk_projects(_project_bases())
+    return _category("__pycache__ dirs", tree["pycache"])
 
-    return {"name": "__pycache__ dirs", "size": total_size, "count": count, "paths": paths, "action": "delete"}
+
+# Big stores of the developer tools. Never removed from here: a build may be using
+# them, or they hold models that take hours to download. Shown with the command
+# of the tool that owns them.
+_STORES = (
+    ("Hugging Face models", (".cache/huggingface",), "hf cache delete"),
+    ("Ollama models", (".ollama/models",), "ollama list, then ollama rm <model>"),
+    ("Gradle caches", (".gradle/caches", ".gradle/wrapper"), "gradle --stop, then remove ~/.gradle/caches"),
+    ("uv cache", (".cache/uv", "Library/Caches/uv", "AppData/Local/uv/cache"), "uv cache prune"),
+    ("pnpm store", (".local/share/pnpm/store", "Library/pnpm/store", "AppData/Local/pnpm/store"), "pnpm store prune"),
+    ("Playwright browsers", (".cache/ms-playwright", "Library/Caches/ms-playwright", "AppData/Local/ms-playwright"),
+     "npx playwright uninstall --all"),
+    ("Puppeteer browsers", (".cache/puppeteer",), "npx @puppeteer/browsers clear"),
+    ("Android virtual devices", (".android/avd",), "avdmanager delete avd -n <name>"),
+)
+_STORE_MIN = 200e6
+
+
+def _find_stores(home: Path = None) -> list[dict]:
+    home, out = home or Path.home(), []
+    for name, places, how in _STORES:
+        found = [home / p for p in places if (home / p).is_dir() and not (home / p).is_symlink()]
+        c = _category(name, found, action="info", hint=how) if found else None
+        if c and c["size"] >= _STORE_MIN:
+            out.append(c)
+    return out
 
 
 def _check_homebrew():

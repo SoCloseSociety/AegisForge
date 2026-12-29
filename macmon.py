@@ -302,6 +302,16 @@ def dupes(
 # ── Large File Finder ───────────────────────────────────────────────────
 
 @app.command()
+def memory(
+    top: int = typer.Option(15, "--top", "-n", help="How many applications to list"),
+    json_out: bool = typer.Option(False, "--json", help="JSON output"),
+):
+    """Who holds the memory, by application, and what looks forgotten."""
+    from macmon_core.memory import run_memory
+    raise typer.Exit(run_memory(json_out=json_out, top=top))
+
+
+@app.command()
 def bigfiles(
     path: str = typer.Argument(str(Path.home()), help="Directory to scan"),
     min_size: str = typer.Option("50MB", "--min", help="Minimum file size"),

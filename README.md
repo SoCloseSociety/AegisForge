@@ -21,8 +21,8 @@ uvx --from git+https://github.com/SoCloseSociety/AegisForge aegis gc --scan
   <img src="https://img.shields.io/badge/macOS-12%2B-575ECF?style=flat-square&logo=apple&logoColor=white" alt="macOS 12+">
   <img src="https://img.shields.io/badge/Windows%20%7C%20Linux-core-575ECF?style=flat-square" alt="Windows and Linux core support">
   <img src="https://img.shields.io/badge/license-MIT-575ECF?style=flat-square" alt="License">
-  <img src="https://img.shields.io/badge/modules-38-575ECF?style=flat-square" alt="38 modules">
-  <img src="https://img.shields.io/badge/commands-34-575ECF?style=flat-square" alt="34 commands">
+  <img src="https://img.shields.io/badge/modules-39-575ECF?style=flat-square" alt="39 modules">
+  <img src="https://img.shields.io/badge/commands-35-575ECF?style=flat-square" alt="35 commands">
   <img src="https://img.shields.io/badge/telemetry-none-brightgreen?style=flat-square" alt="No telemetry">
   <img src="https://img.shields.io/badge/cost-$0-brightgreen?style=flat-square" alt="Zero Cost">
 </p>
@@ -49,7 +49,7 @@ uvx --from git+https://github.com/SoCloseSociety/AegisForge aegis gc --scan
 
 If you have ever searched for *"how to clean my Mac"*, *"free CCleaner alternative for macOS"*, *"free up disk space on Mac"*, *"why is my Mac slow"*, or *"macOS system monitor CLI"* -- this is the tool, and it never phones home.
 
-**34 commands** · **38 modules** · **Live dashboard** · **Sentinel always-on watchdog** · **Keyboard shortcuts that execute real actions** · **Autopilot daemon** · **Thermal management** · **Security &amp; malware scanner** · **Docker manager** · **100% local, zero telemetry**
+**35 commands** · **39 modules** · **Live dashboard** · **Sentinel always-on watchdog** · **Keyboard shortcuts that execute real actions** · **Autopilot daemon** · **Thermal management** · **Security &amp; malware scanner** · **Docker manager** · **100% local, zero telemetry**
 
 ### Why developers pick AegisForge
 
@@ -76,6 +76,7 @@ macOS-only command exits cleanly with a "requires macOS" notice off-mac.
 | Feature | macOS | Windows | Linux |
 |---|:---:|:---:|:---:|
 | `ps` / `kill` / `suspend` / `nice` (processes) | ✅ | ✅ | ✅ |
+| `memory` | ✅ | ✅ | ✅ |
 | `disk` / `bigfiles` / `dupes` | ✅ | ✅ | ✅ |
 | `clean` (temp / cache / logs / dev caches) <sup>1</sup> | ✅ | ✅ | ✅ |
 | `gc` (node_modules, venvs, docker, caches) <sup>2</sup> | ✅ | ✅ | ✅ |
@@ -434,6 +435,7 @@ aegis --help
 | `aegis startup --audit` | Audit suspicious items |
 | `aegis uninstall <app>` | Uninstall + leftover cleanup |
 | `aegis dupes <path>` | Find duplicate files |
+| `aegis memory` | Who holds the memory, by application, and what looks forgotten |
 | `aegis bigfiles` | Find large files |
 | `aegis disk` | Disk usage analyzer |
 | `aegis network` | Network connections |
@@ -682,7 +684,7 @@ the default below.
 ## Architecture
 
 ```
-macmon.py                CLI router (typer, 34 commands; the `aegis` command, historical file name)
+macmon.py                CLI router (typer, 35 commands; the `aegis` command, historical file name)
 macmon_core/
   dashboard.py           Live TUI (rich) -- 12 panels, keyboard shortcuts
   sentinel.py            Sentinel: 60s sampler, alerts, auto-remediation

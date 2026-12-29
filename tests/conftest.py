@@ -39,3 +39,11 @@ def pytest_terminal_summary(terminalreporter):
     for n in range(0, len(bad), max(1, -(-len(bad) // 9))):          # at most ten notes are kept per step
         text = "\n\n".join(f"{r.nodeid}\n{str(r.longrepr)[-700:]}" for r in bad[n:n + max(1, -(-len(bad) // 9))])
         terminalreporter.write_line("::error title=pytest::" + text.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
+
+
+@pytest.fixture(autouse=True)
+def _no_real_data_disk(monkeypatch):
+    """`aegis gc` also looks on data disks: a test that removes what it finds must
+    never be handed a real project."""
+    from macmon_core import gc
+    monkeypatch.setattr(gc, "_data_volumes", list)
