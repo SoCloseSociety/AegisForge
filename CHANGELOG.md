@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - macOS: a full clean offered the cache of a browser that was open, alone or inside its parent folder. It is now left alone and reported, and a browser started after the scan is skipped.
+- Linux: a dated copy or a backup kept in `~/.cache` was offered as an unused cache.
 - `aegis checkup` names what a security finding is about.
 - Windows: an action refused by the local page could lose its answer, whatever the reason of the refusal.
 

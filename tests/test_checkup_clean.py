@@ -266,3 +266,13 @@ def test_old_installers_are_reported(tmp_path, monkeypatch):
     assert cleaner._old_installers(tmp_path) == []
     row = cleaner._old_installers(tmp_path, now=time.time() + 40 * 86400)[0]
     assert row["count"] == 1 and "Downloads" in row["name"]
+
+
+@linux
+def test_a_backup_kept_among_the_caches_is_not_a_cache(home):
+    old = time.time() - 90 * 86400
+    for d in ("tool-backup-20261120T142835Z", "panel-20261124T003741Z", "x.bak", "mpv", "folder-old", "goldendict"):
+        _f(home / ".cache" / d / "f", when=old)
+    now = time.time() + 60 * 86400          # ctime cannot be set back
+    got = [os.path.basename(p) for p, _ in linux_cleaner.idle_caches(Nothing(), now)[0]]
+    assert got == ["goldendict", "mpv"]

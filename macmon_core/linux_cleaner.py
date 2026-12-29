@@ -180,6 +180,10 @@ def _old_files(tops, days: float, opened: OpenFiles, now: float, match=lambda na
     return size, paths, budget.cut
 
 
+# someone's copy put aside among the caches: "tool-backup-20261120T142835Z"
+_SET_ASIDE = re.compile(r"backup|sauvegarde|(^|[-_.])(bak|save|old)([-_.]|$)|(19|20)\d{6}", re.I)
+
+
 def idle_caches(opened: OpenFiles, now: float, root: Path | None = None) -> tuple[list[tuple[str, int]], bool]:
     """[(folder, bytes)] of the application caches nobody used for CACHE_DAYS."""
     root = root or _cache_root()
@@ -190,7 +194,8 @@ def idle_caches(opened: OpenFiles, now: float, root: Path | None = None) -> tupl
         return [], False
     limit = now - CACHE_DAYS * 86400
     for top in tops:
-        if os.path.basename(top).lower() in KEEP_CACHES or opened.holds(top):
+        if os.path.basename(top).lower() in KEEP_CACHES or _SET_ASIDE.search(os.path.basename(top)) \
+                or opened.holds(top):
             continue
         size, seen, idle = 0, set(), True
         for path, st in _files(top, budget):
