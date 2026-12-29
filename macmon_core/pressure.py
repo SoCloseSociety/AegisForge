@@ -98,6 +98,7 @@ LOG = MACMON_DIR / "pressure.jsonl"
 class Host:
     """Everything that touches the machine. Tests pass a fake."""
 
+    near = True                         # until memory() says otherwise
     dead: list[int] | None = None       # the dead processes the last sweep met; None before the first
 
     def __init__(self, slice_: str = SLICE, root: str = "/", relief: str = "", judge: str = "", peer: str = ""):
@@ -146,16 +147,16 @@ class Host:
         """{"full": PSI avg10, "ram": available share, "swap": free share (1.0 without swap)}."""
         m = re.search(r"^full avg10=([\d.]+)", self.read("/proc/pressure/memory"), re.M)
         i = {k: int(v) for k, v in re.findall(r"^(\w+):\s+(\d+)", self.read("/proc/meminfo"), re.M)}
-        return {"full": float(m[1]) if m else 0.0,
-                "ram": i.get("MemAvailable", 1) / max(1, i.get("MemTotal", 1)),
-                "swap": i.get("SwapFree", 0) / i["SwapTotal"] if i.get("SwapTotal") else 1.0}
+        out = {"full": float(m[1]) if m else 0.0,
+               "ram": i.get("MemAvailable", 1) / max(1, i.get("MemTotal", 1)),
+               "swap": i.get("SwapFree", 0) / i["SwapTotal"] if i.get("SwapTotal") else 1.0}
+        # a pause may be near: the next sweep must read everything, nothing remembered is good enough
+        self.near = out["full"] >= ASK_FULL or out["ram"] < ASK_RAM
+        return out
 
     def processes(self) -> dict[int, dict]:
         """This user's processes: {pid: ppid, name, cmd, nice, ticks, rss, start, cg}."""
         out, page = {}, os.sysconf("SC_PAGE_SIZE")
-        m = self.memory()
-        # a pause may be near: nothing remembered is good enough to decide it
-        near = m["full"] >= ASK_FULL or m["ram"] < ASK_RAM
         self.sweep, before, self.kept, self.dead = self.sweep + 1, self.kept, {}, []
         proc = os.path.join(self.root, "proc")
         for d in os.listdir(proc):
@@ -174,7 +175,7 @@ class Host:
                 continue
             who = (st[19], head)                # a new program in the same process has another short name
             old = before.get(pid)
-            if near or not old or old[0] != who or (self.sweep + pid) % RECHECK == 0:
+            if self.near or not old or old[0] != who or (self.sweep + pid) % RECHECK == 0:
                 old = (who, self.read(f"/proc/{d}/cmdline").replace("\0", " ").strip(),
                        self.read(f"/proc/{d}/cgroup").strip().rpartition("::")[2])
             self.kept[pid] = old
@@ -415,6 +416,7 @@ class Regulator:
             self.unstick(now)
         except OSError as e:
             self._say("error", now, why=f"unstick: {e!r}"[:200])
+        m = self.h.memory()                 # one reading for the step: it says how to sweep AND whether to pause
         procs = self.h.processes()
         dt = now - self.last if self.last else 0
         self.last = now
@@ -457,7 +459,6 @@ class Regulator:
         self.forced &= set(self.frozen)
 
         # 3. pause / resume
-        m = self.h.memory()
         short = m["ram"] < FREE_MIN and m["swap"] < FREE_MIN
         judge = getattr(self.h, "judge", "")
         out = bool(judge) and m["ram"] < DIRE_RAM       # agreed with the judge: enough by itself, whatever the swap

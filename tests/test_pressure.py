@@ -278,6 +278,7 @@ def small_proc(tmp_path, full=0.0):
 def test_a_step_remembers_a_process_but_never_after_it_became_another(tmp_path):
     h, put = small_proc(tmp_path)
     put(60, "python3", "python3 build.py", "/a.slice/x.scope")
+    h.memory()
     first = h.processes()[60]
     assert first["name"] == "python3" and first["cg"] == "/a.slice/x.scope" and first["ticks"] == 7 and first["start"] == 7
     read = []
@@ -293,13 +294,29 @@ def test_a_step_remembers_a_process_but_never_after_it_became_another(tmp_path):
 def test_what_is_remembered_is_read_again_in_time_and_at_once_when_memory_is_short(tmp_path):
     h, put = small_proc(tmp_path)
     put(60, "sh", "sh a", "/a.slice/x.scope")
+    h.memory()
     h.processes()
     put(60, "sh", "sh b", "/a.slice/y.scope")
     small_proc(tmp_path, full=pr.ASK_FULL)
+    h.memory()
     assert h.processes()[60]["cg"] == "/a.slice/y.scope"
     small_proc(tmp_path)
+    h.memory()
     put(60, "sh", "sh c", "/a.slice/z.scope")
     assert [h.processes()[60]["cmd"] for _ in range(pr.RECHECK)][-1] == "sh c"
+
+
+@pytest.mark.parametrize("m", [(pr.FULL_HIGH, .9, 1.0), (0, pr.FREE_MIN - .01, 0.0), (0, pr.DIRE_RAM - .01, 1.0)])
+def test_whatever_may_pause_was_read_in_full_by_the_same_step(tmp_path, m):
+    """Every threshold that pauses lies beyond the one that reads everything, and both use one reading."""
+    assert m[0] >= pr.ASK_FULL or m[1] < pr.ASK_RAM
+    h, put = small_proc(tmp_path)
+    calls = []
+    h.memory = lambda: calls.append("memory") or {"full": m[0], "ram": m[1], "swap": m[2]}
+    h.processes = lambda: calls.append("processes") or {}
+    h.held_dead = lambda: []
+    pr.Regulator(h).step(1000.0)
+    assert calls == ["memory", "processes"]
 
 
 def test_a_process_that_dies_between_two_sweeps_is_still_seen(tmp_path):
