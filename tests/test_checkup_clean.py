@@ -278,6 +278,27 @@ def test_a_backup_kept_among_the_caches_is_not_a_cache(home):
     assert got == ["goldendict", "mpv"]
 
 
+@linux
+def test_work_kept_among_the_caches_is_never_offered(home, monkeypatch):
+    """Sixty days without a touch does not make someone's work a cache."""
+    old, now = time.time() - 60 * 86400, time.time() + 60 * 86400
+    for f in ("house-pass/scene/notes.md", "studio/a.mp4", "yarn/src/.git/HEAD", "node/wt/.git", "tagged/x", "faketag/x",
+              "mpv/x"):
+        _f(home / ".cache" / f, when=old)
+    (home / ".cache/tagged/CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n")
+    (home / ".cache/faketag/CACHEDIR.TAG").write_text("mine\n")
+    got = [os.path.basename(p) for p, _ in linux_cleaner.idle_caches(Nothing(), now)[0]]
+    assert got == ["mpv", "tagged"]
+    offered = [p for r in linux_cleaner.scan(temp_dirs=[], now=now) for p in r["paths"]]
+    assert not [p for p in offered if any(w in p for w in ("house-pass", "studio", "yarn", "node", "faketag"))]
+    tmp = home / "tmp"
+    for f in ("clone/.git/HEAD", "clone/src/a.c", "job/part"):
+        _f(tmp / f, when=old)
+    monkeypatch.setattr(linux_cleaner, "_on_tmpfs", lambda d: False)
+    temp = [r for r in linux_cleaner.scan(temp_dirs=[tmp], now=now) if r["name"].startswith("Temporary")]
+    assert [os.path.basename(p) for r in temp for p in r["paths"]] == ["part"]
+
+
 def test_mac_open_files_keep_their_folder(tmp_path):
     a, b, log = tmp_path / "a", tmp_path / "ab", tmp_path / "old.log"
     for p in (a / "f", b / "f", log):

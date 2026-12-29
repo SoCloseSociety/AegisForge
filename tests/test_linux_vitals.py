@@ -259,11 +259,12 @@ def test_age_never_trusts_mtime_alone():
 def test_scan_offers_idle_caches_whole_and_never_an_open_one(tmp_path, monkeypatch):
     from macmon_core import linux_cleaner as lc
     cache = tmp_path / "cache"
-    for rel in ("idle/a.bin", "idle/sub/b.bin", "held/c.bin", "held/d.bin", "huggingface/m.bin", "thumbnails/normal/x.png",
+    for rel in ("mpv/a.bin", "mpv/sub/b.bin", "held/c.bin", "held/d.bin", "huggingface/m.bin", "thumbnails/normal/x.png",
                 "cwd/e.bin"):
         p = cache / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(b"x" * 100)
+    monkeypatch.setattr(lc, "KNOWN_CACHES", {"mpv", "held", "cwd"})
     monkeypatch.setenv("XDG_CACHE_HOME", str(cache))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
     monkeypatch.setattr(lc.Path, "home", classmethod(lambda c: tmp_path / "home"))
@@ -273,10 +274,10 @@ def test_scan_offers_idle_caches_whole_and_never_an_open_one(tmp_path, monkeypat
     try:
         with open(cache / "held/c.bin", "rb"):
             res = {r["name"].split(" (")[0]: r for r in lc.scan(now=later, temp_dirs=[])}
-            assert res["Application caches"]["paths"] == [str(cache / "idle")] and res["Application caches"]["size"] == 200
+            assert res["Application caches"]["paths"] == [str(cache / "mpv")] and res["Application caches"]["size"] == 200
             assert res["Thumbnails"]["paths"] == [str(cache / "thumbnails/normal/x.png")]
             # opened between the preview and the clean
-            assert lc.still_idle([str(cache / "held"), str(cache / "idle")]) == [str(cache / "idle")]
+            assert lc.still_idle([str(cache / "held"), str(cache / "mpv")]) == [str(cache / "mpv")]
     finally:
         child.kill()
         child.wait()
@@ -289,6 +290,7 @@ def test_a_truncated_walk_offers_nothing_it_did_not_finish(tmp_path, monkeypatch
     for i in range(20):
         (tmp_path / "big" / str(i)).write_text("x")
     monkeypatch.setattr(lc, "MAX_ENTRIES", 10)
+    monkeypatch.setattr(lc, "KNOWN_CACHES", {"big"})
     assert lc.idle_caches(lc.OpenFiles("/nonexistent"), time.time() + 90 * 86400, tmp_path) == ([], True)
 
 

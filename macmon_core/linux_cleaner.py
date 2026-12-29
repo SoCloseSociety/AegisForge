@@ -9,6 +9,10 @@ Rules, in order of importance:
 * AGE is the most recent of mtime, ctime and atime, a stamp in the future being
   ignored: an unpacked archive keeps old mtimes, a wrong clock writes future
   ones, and neither says when the file was last used here.
+* ONLY A CACHE WE KNOW. A folder of ~/.cache is offered when its name is in
+  ``KNOWN_CACHES`` or it carries the standard CACHEDIR.TAG. People and scripts
+  keep work there too: an unknown folder is never offered, however old, nor is
+  one that holds a git repository.
 * A CACHE GOES AS A WHOLE, or not at all: only the folder of an application
   that touched nothing in it for ``CACHE_DAYS``. Single files taken out of a
   live cache (uv, browsers, model hubs) corrupt it. Models and browser builds
@@ -39,7 +43,18 @@ MAX_SECONDS = 15.0
 
 # Under ~/.cache but not a throw-away cache: big downloads and build inputs.
 KEEP_CACHES = {"huggingface", "torch", "whisper", "ollama", "ms-playwright", "puppeteer", "selenium", "electron",
-               "electron-builder", "cypress", "thumbnails", "keyring", "ibus", "dconf", "gvfs", "doc", "at-spi"}
+               "electron-builder", "cypress", "thumbnails", "keyring", "ibus", "dconf", "gvfs", "doc", "at-spi",
+               "restic", "borg"}
+# Folders of ~/.cache written by a known program, which makes them again by itself.
+KNOWN_CACHES = frozenset("""
+    babl black cargo-binstall checkpoint-nodejs chromium com.github.johnfactotum.foliate composer
+    darktable deno discord epiphany evince evolution flatpak fontconfig gegl-0.4 gimp gnome-calculator gnome-software
+    go-build goldendict google-chrome gstreamer-1.0 inkscape jedi jna kdenlive krita libreoffice matplotlib
+    mesa_shader_cache mesa_shader_cache_db microsoft microsoft-edge mozilla mpv mypy nautilus node node-gyp numba
+    nvidia obexd opera packagekit parso pip pip-audit pipx pnpm poetry pre-commit prisma prisma-nodejs pylint pypoetry
+    qtshadercache radv_builtin_shaders rhythmbox ruff shotwell spotify swc sxiv thunderbird totem tracker3 typescript
+    uv vivaldi vlc wine winetricks yarn yay yt-dlp zoom
+""".split())
 _KEEP_SUFFIX = (".lock", ".pid", ".sock")
 FUTURE_SLACK_S = 300
 
@@ -184,6 +199,16 @@ def _old_files(tops, days: float, opened: OpenFiles, now: float, match=lambda na
 _SET_ASIDE = re.compile(r"backup|sauvegarde|(^|[-_.])(bak|save|old)([-_.]|$)|(19|20)\d{6}", re.I)
 
 
+def _known_cache(top: str) -> bool:
+    if os.path.basename(top).lower() in KNOWN_CACHES:
+        return True
+    try:                                # https://bford.info/cachedir/
+        with open(os.path.join(top, "CACHEDIR.TAG"), "rb") as f:
+            return f.read(43) == b"Signature: 8a477f597d28d172789f06886806bc55"
+    except OSError:
+        return False
+
+
 def idle_caches(opened: OpenFiles, now: float, root: Path | None = None) -> tuple[list[tuple[str, int]], bool]:
     """[(folder, bytes)] of the application caches nobody used for CACHE_DAYS."""
     root = root or _cache_root()
@@ -195,11 +220,12 @@ def idle_caches(opened: OpenFiles, now: float, root: Path | None = None) -> tupl
     limit = now - CACHE_DAYS * 86400
     for top in tops:
         if os.path.basename(top).lower() in KEEP_CACHES or _SET_ASIDE.search(os.path.basename(top)) \
-                or opened.holds(top):
+                or not _known_cache(top) or opened.holds(top):
             continue
         size, seen, idle = 0, set(), True
         for path, st in _files(top, budget):
-            if st.st_uid != uid or last_use(st, now) > limit or opened.holds(path, st):
+            if st.st_uid != uid or last_use(st, now) > limit or opened.holds(path, st) \
+                    or "/.git/" in path or path.endswith("/.git"):
                 idle = False
                 break
             if st.st_nlink == 1 or (st.st_dev, st.st_ino) not in seen:
@@ -378,7 +404,7 @@ def scan(say=lambda msg: None, now: float | None = None, temp_dirs=None) -> list
         # a folder with anything in use inside is a live working folder: skipped whole
         size, paths, cut = _old_files([tmp], TEMP_DAYS, opened, now, match=lambda n: not n.startswith("."),
                                       skip=lambda d, t=str(tmp): (os.path.dirname(d) == t.rstrip("/") and opened.holds(d))
-                                      or os.path.basename(d).startswith("."))
+                                      or os.path.basename(d).startswith(".") or os.path.exists(d + "/.git"))
         add(f"Temporary files in {tmp} (unused for {TEMP_DAYS} days)", size, paths, cut)
     return out
 
