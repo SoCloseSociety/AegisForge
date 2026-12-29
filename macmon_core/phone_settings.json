@@ -1,0 +1,430 @@
+{
+ "version": 1,
+ "items": [
+  {
+   "id": "charge_limit",
+   "group": "battery",
+   "ns": "global",
+   "keys": [
+    "protect_battery"
+   ],
+   "level": "recommended",
+   "absent": "skip",
+   "title": {
+    "en": "Battery protection",
+    "fr": "Protection de la batterie"
+   },
+   "why": {
+    "en": "Stopping the charge before 100% makes the battery last years longer.",
+    "fr": "Arrêter la charge avant 100 % fait durer la batterie des années de plus."
+   },
+   "ok": [
+    "1",
+    "2",
+    "3",
+    "4"
+   ],
+   "brand": "samsung",
+   "open": "android.intent.action.POWER_USAGE_SUMMARY"
+  },
+  {
+   "id": "adaptive_battery",
+   "group": "battery",
+   "ns": "global",
+   "keys": [
+    "adaptive_battery_management_enabled"
+   ],
+   "level": "recommended",
+   "absent": "ok",
+   "title": {
+    "en": "Adaptive battery",
+    "fr": "Batterie adaptative"
+   },
+   "why": {
+    "en": "Android holds back apps you rarely use.",
+    "fr": "Android retient les applications que vous utilisez peu."
+   },
+   "ok": [
+    "1"
+   ],
+   "target": "1",
+   "open": "android.intent.action.POWER_USAGE_SUMMARY"
+  },
+  {
+   "id": "stay_awake",
+   "group": "battery",
+   "ns": "global",
+   "keys": [
+    "stay_on_while_plugged_in"
+   ],
+   "level": "recommended",
+   "absent": "ok",
+   "title": {
+    "en": "Screen off while charging",
+    "fr": "Écran éteint pendant la charge"
+   },
+   "why": {
+    "en": "The screen never sleeps while charging: it heats the battery and wears the screen.",
+    "fr": "L'écran ne s'éteint jamais en charge : il chauffe la batterie et use la dalle."
+   },
+   "ok": [
+    "0"
+   ],
+   "target": "0",
+   "open": "android.settings.APPLICATION_DEVELOPMENT_SETTINGS"
+  },
+  {
+   "id": "screen_timeout",
+   "group": "battery",
+   "ns": "system",
+   "keys": [
+    "screen_off_timeout"
+   ],
+   "level": "recommended",
+   "absent": "skip",
+   "title": {
+    "en": "Screen turns off by itself",
+    "fr": "Extinction automatique de l'écran"
+   },
+   "why": {
+    "en": "The screen is the biggest drain. One minute is enough.",
+    "fr": "L'écran est ce qui consomme le plus. Une minute suffit."
+   },
+   "max": 120000,
+   "target": "60000",
+   "open": "android.settings.DISPLAY_SETTINGS"
+  },
+  {
+   "id": "auto_brightness",
+   "group": "battery",
+   "ns": "system",
+   "keys": [
+    "screen_brightness_mode"
+   ],
+   "level": "recommended",
+   "absent": "skip",
+   "title": {
+    "en": "Automatic brightness",
+    "fr": "Luminosité automatique"
+   },
+   "why": {
+    "en": "Readable in the sun, frugal indoors.",
+    "fr": "Lisible au soleil, économe à l'intérieur."
+   },
+   "ok": [
+    "1"
+   ],
+   "target": "1",
+   "open": "android.settings.DISPLAY_SETTINGS"
+  },
+  {
+   "id": "aod_tap",
+   "group": "battery",
+   "ns": "system",
+   "keys": [
+    "aod_tap_to_show_mode"
+   ],
+   "level": "choice",
+   "absent": "skip",
+   "title": {
+    "en": "Always-on display only on tap",
+    "fr": "Écran permanent seulement au toucher"
+   },
+   "why": {
+    "en": "The clock lights up when you tap, not all day.",
+    "fr": "L'heure s'affiche quand vous touchez, pas toute la journée."
+   },
+   "ok": [
+    "1"
+   ],
+   "target": "1",
+   "brand": "samsung",
+   "open": "android.settings.DISPLAY_SETTINGS",
+   "only_if": {
+    "ns": "system",
+    "key": "aod_mode",
+    "value": "1"
+   }
+  },
+  {
+   "id": "wifi_scan",
+   "group": "battery",
+   "ns": "global",
+   "keys": [
+    "wifi_scan_always_enabled"
+   ],
+   "level": "choice",
+   "absent": "skip",
+   "title": {
+    "en": "No Wi-Fi search when Wi-Fi is off",
+    "fr": "Pas de recherche Wi-Fi quand le Wi-Fi est coupé"
+   },
+   "why": {
+    "en": "Saves a little battery. Indoor location gets less precise.",
+    "fr": "Économise un peu de batterie. La position en intérieur devient moins précise."
+   },
+   "ok": [
+    "0"
+   ],
+   "target": "0",
+   "open": "android.settings.LOCATION_SOURCE_SETTINGS"
+  },
+  {
+   "id": "ble_scan",
+   "group": "battery",
+   "ns": "global",
+   "keys": [
+    "ble_scan_always_enabled"
+   ],
+   "level": "choice",
+   "absent": "skip",
+   "title": {
+    "en": "No Bluetooth search when Bluetooth is off",
+    "fr": "Pas de recherche Bluetooth quand le Bluetooth est coupé"
+   },
+   "why": {
+    "en": "Saves a little battery. Indoor location gets less precise.",
+    "fr": "Économise un peu de batterie. La position en intérieur devient moins précise."
+   },
+   "ok": [
+    "0"
+   ],
+   "target": "0",
+   "open": "android.settings.LOCATION_SOURCE_SETTINGS"
+  },
+  {
+   "id": "mobile_always",
+   "group": "battery",
+   "ns": "global",
+   "keys": [
+    "mobile_data_always_on"
+   ],
+   "level": "choice",
+   "absent": "skip",
+   "title": {
+    "en": "Mobile data rests while on Wi-Fi",
+    "fr": "Données mobiles au repos sous Wi-Fi"
+   },
+   "why": {
+    "en": "Saves battery. Leaving Wi-Fi takes a second longer.",
+    "fr": "Économise la batterie. Quitter le Wi-Fi prend une seconde de plus."
+   },
+   "ok": [
+    "0"
+   ],
+   "target": "0",
+   "open": "android.settings.APPLICATION_DEVELOPMENT_SETTINGS"
+  },
+  {
+   "id": "refresh_rate",
+   "group": "screen",
+   "ns": "secure",
+   "keys": [
+    "refresh_rate_mode"
+   ],
+   "level": "choice",
+   "absent": "skip",
+   "title": {
+    "en": "Adaptive refresh rate",
+    "fr": "Fluidité adaptative"
+   },
+   "why": {
+    "en": "Smooth when it moves, frugal when it does not.",
+    "fr": "Fluide quand ça bouge, économe quand rien ne bouge."
+   },
+   "ok": [
+    "0",
+    "1"
+   ],
+   "target": "1",
+   "brand": "samsung",
+   "open": "android.settings.DISPLAY_SETTINGS"
+  },
+  {
+   "id": "animations",
+   "group": "speed",
+   "ns": "global",
+   "keys": [
+    "window_animation_scale",
+    "transition_animation_scale",
+    "animator_duration_scale"
+   ],
+   "level": "choice",
+   "absent": "unset",
+   "title": {
+    "en": "Faster animations",
+    "fr": "Animations plus rapides"
+   },
+   "why": {
+    "en": "Half as long: the phone feels quicker. Nothing else changes.",
+    "fr": "Deux fois plus courtes : le téléphone paraît plus vif. Rien d'autre ne change."
+   },
+   "ok": [
+    "0",
+    "0.0",
+    "0.5"
+   ],
+   "target": "0.5",
+   "open": "android.settings.APPLICATION_DEVELOPMENT_SETTINGS"
+  },
+  {
+   "id": "lock_delay",
+   "group": "security",
+   "ns": "secure",
+   "keys": [
+    "lock_screen_lock_after_timeout"
+   ],
+   "level": "recommended",
+   "absent": "skip",
+   "title": {
+    "en": "Locks soon after the screen turns off",
+    "fr": "Verrouillage rapide après extinction"
+   },
+   "why": {
+    "en": "A phone left on a table should not stay open.",
+    "fr": "Un téléphone posé sur une table ne doit pas rester ouvert."
+   },
+   "max": 30000,
+   "target": "5000",
+   "open": "android.settings.SECURITY_SETTINGS"
+  },
+  {
+   "id": "app_check",
+   "group": "security",
+   "ns": "global",
+   "keys": [
+    "package_verifier_user_consent"
+   ],
+   "level": "recommended",
+   "absent": "skip",
+   "title": {
+    "en": "App check by Google Play Protect",
+    "fr": "Contrôle des applications par Google Play Protect"
+   },
+   "why": {
+    "en": "Checks every app before it is installed.",
+    "fr": "Vérifie chaque application avant son installation."
+   },
+   "ok": [
+    "1"
+   ],
+   "open": "android.settings.SECURITY_SETTINGS"
+  },
+  {
+   "id": "auto_update",
+   "group": "security",
+   "ns": "global",
+   "keys": [
+    "ota_disable_automatic_update"
+   ],
+   "level": "recommended",
+   "absent": "ok",
+   "title": {
+    "en": "Automatic system updates",
+    "fr": "Mises à jour automatiques du système"
+   },
+   "why": {
+    "en": "Security fixes arrive without you thinking about it.",
+    "fr": "Les corrections de sécurité arrivent sans y penser."
+   },
+   "ok": [
+    "0"
+   ],
+   "target": "0",
+   "open": "android.settings.APPLICATION_DEVELOPMENT_SETTINGS"
+  },
+  {
+   "id": "private_dns",
+   "group": "security",
+   "ns": "global",
+   "keys": [
+    "private_dns_mode"
+   ],
+   "level": "recommended",
+   "absent": "ok",
+   "title": {
+    "en": "Private DNS",
+    "fr": "DNS privé"
+   },
+   "why": {
+    "en": "Hides the names of the sites you open from the network you are on.",
+    "fr": "Cache au réseau le nom des sites que vous ouvrez."
+   },
+   "ok": [
+    "opportunistic",
+    "hostname"
+   ],
+   "target": "opportunistic",
+   "open": "android.settings.WIRELESS_SETTINGS"
+  },
+  {
+   "id": "auto_time",
+   "group": "security",
+   "ns": "global",
+   "keys": [
+    "auto_time",
+    "auto_time_zone"
+   ],
+   "level": "recommended",
+   "absent": "skip",
+   "title": {
+    "en": "Automatic date and time",
+    "fr": "Date et heure automatiques"
+   },
+   "why": {
+    "en": "A wrong clock breaks secure sites and codes.",
+    "fr": "Une mauvaise heure bloque les sites sécurisés et les codes."
+   },
+   "ok": [
+    "1"
+   ],
+   "target": "1",
+   "open": "android.settings.DATE_SETTINGS"
+  },
+  {
+   "id": "show_password",
+   "group": "security",
+   "ns": "system",
+   "keys": [
+    "show_password"
+   ],
+   "level": "choice",
+   "absent": "unset",
+   "title": {
+    "en": "Passwords hidden while typing",
+    "fr": "Mots de passe cachés pendant la saisie"
+   },
+   "why": {
+    "en": "The last letter is not shown to people around you.",
+    "fr": "La dernière lettre n'est pas montrée autour de vous."
+   },
+   "ok": [
+    "0"
+   ],
+   "target": "0",
+   "open": "android.settings.SECURITY_SETTINGS"
+  },
+  {
+   "id": "usb_debug",
+   "group": "security",
+   "ns": "global",
+   "keys": [
+    "adb_enabled"
+   ],
+   "level": "choice",
+   "absent": "ok",
+   "title": {
+    "en": "USB debugging off",
+    "fr": "Débogage USB coupé"
+   },
+   "why": {
+    "en": "Only useful to someone who connects the phone to a computer.",
+    "fr": "Utile seulement si vous reliez le téléphone à un ordinateur."
+   },
+   "ok": [
+    "0"
+   ],
+   "open": "android.settings.APPLICATION_DEVELOPMENT_SETTINGS"
+  }
+ ]
+}

@@ -8,7 +8,7 @@ its historical name (macmon.py) on purpose so no import or path breaks.
 import os
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import List, Optional
 
 # Fail fast and clearly: config.py needs stdlib tomllib (3.11+). Without this,
 # an older interpreter dies on an obscure ImportError deep in config loading.
@@ -479,6 +479,23 @@ def pressure(
     """Linux: heavy background work gives way to the desktop, and waits when memory stalls. Reversible."""
     from macmon_core.pressure import run_pressure
     raise typer.Exit(run_pressure(watch=watch, undo=undo, slice_=slice_, relief=relief))
+
+
+# ── Phone settings over adb ─────────────────────────────────────────────
+
+@app.command()
+def phone(
+    serial: Optional[str] = typer.Option(None, "--serial", "-s", help="Which phone, when several are connected"),
+    apply: bool = typer.Option(False, "--apply", help="Apply the recommended settings (each one is re-read)"),
+    with_: Optional[List[str]] = typer.Option(None, "--with", help="Also apply this optional setting (repeatable)"),
+    undo: bool = typer.Option(False, "--undo", help="Put every changed setting back"),
+    allow_app: bool = typer.Option(False, "--allow-app", help="Let the AegisForge app change settings by itself"),
+    json_out: bool = typer.Option(False, "--json", help="JSON output"),
+):
+    """Android phone: battery and settings. Shows a plan; changes nothing without --apply."""
+    from macmon_core.phone import run_phone
+    raise typer.Exit(run_phone(serial=serial, do_apply=apply, also=with_, do_undo=undo,
+                               allow=allow_app, json_out=json_out))
 
 
 # ── Local dashboard (read-only) ─────────────────────────────────────────
