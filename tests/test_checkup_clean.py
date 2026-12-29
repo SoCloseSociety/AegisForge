@@ -409,3 +409,22 @@ def test_docker_is_never_part_of_all(monkeypatch):
     monkeypatch.setattr(gc, "confirm_action", lambda q, **k: asked.append(q))
     gc._interactive_gc([dict(r, size=1) for r in rows])
     assert asked and all("FINAL" in q for q in asked)
+
+
+def test_docker_prune_asks_each_step_even_with_yes(monkeypatch):
+    """Every Docker command is faked here: nothing reaches a real Docker."""
+    from macmon_core import docker_mgr
+    ran, asked = [], []
+    monkeypatch.setattr(docker_mgr, "_docker_available", lambda: True)
+    monkeypatch.setattr(docker_mgr, "run_cmd", lambda cmd, **k: (ran.append(cmd), ("", "", 0))[1])
+    monkeypatch.setattr(docker_mgr, "log_action", lambda *a: None)
+
+    def answer(q, force_yes=False, **k):
+        asked.append(q)
+        return force_yes or "build cache" in q
+    monkeypatch.setattr(docker_mgr, "confirm_action", answer)
+    docker_mgr.run_docker(prune=True, yes=True)
+    assert [c for c in ran if "prune" in c] == [["docker", "builder", "prune", "-f"]]
+    assert len(asked) == 4 and not any("DATA" in q for q in asked)
+    docker_mgr.run_docker(prune=True, volumes=True, yes=True)
+    assert "DATA" in asked[-1] and not any("volume" in c for c in ran)

@@ -46,7 +46,7 @@ def run_docker(
         return
 
     if prune:
-        _docker_prune(yes, with_volumes=volumes)
+        _docker_prune(with_volumes=volumes)
         return
     if stop_all:
         _docker_stop_all(yes)
@@ -354,7 +354,10 @@ def _docker_stats():
         pass
 
 
-def _docker_prune(force_yes: bool = False, with_volumes: bool = False):
+def _docker_prune(with_volumes: bool = False):
+    """Each step is asked for on its own, even with ``-y``: Docker has no Trash,
+    and a stopped container or an image without a name may be the way back from
+    an update. No terminal to answer = nothing is removed."""
     console.print(Panel("[bold red]aegis docker --prune[/] -- Full Docker Cleanup", border_style="red"))
 
     # Show what will be cleaned
@@ -372,10 +375,14 @@ def _docker_prune(force_yes: bool = False, with_volumes: bool = False):
     if with_volumes:
         steps.append(("Unused volumes", ["docker", "volume", "prune", "-f"]))
 
-    if not confirm_action("Run full Docker prune? This removes stopped containers, dangling images, build cache and unused networks" + (", AND THE DATA in unused volumes." if with_volumes else ". Volumes (data) are kept."), force_yes=force_yes):
-        return
-
+    console.print("[yellow]Each step is FINAL and asked for, even with -y.[/]"
+                  + ("" if with_volumes else " Volumes (data) are kept."))
+    done = []
     for name, cmd in steps:
+        what = "THE DATA in unused volumes" if cmd[1] == "volume" else name.lower()
+        if not confirm_action(f"  Remove {what} for good?"):
+            continue
+        done.append(name)
         console.print(f"  [cyan]Cleaning {name}...[/]")
         out, err, rc = run_cmd(cmd, timeout=60)
         if rc == 0:
@@ -390,12 +397,16 @@ def _docker_prune(force_yes: bool = False, with_volumes: bool = False):
         else:
             console.print(f"  [yellow]{name}: {err.strip()[:60] if err else 'skipped'}[/]")
 
+    if not done:
+        console.print("[dim]Nothing was removed.[/]")
+        return
+
     # Show after
     out, _, _ = run_cmd(["docker", "system", "df"], timeout=10)
     if out:
         console.print(Panel(out.strip(), title="After Cleanup", border_style="green"))
 
-    log_action("docker_prune", "full cleanup")
+    log_action("docker_prune", ", ".join(done))
 
 
 def _docker_prune_dangling(force_yes: bool = False) -> dict:

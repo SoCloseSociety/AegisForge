@@ -211,6 +211,7 @@ def test_docker_prune_keeps_volumes_unless_asked(monkeypatch):
     monkeypatch.setattr(docker_mgr, "run_cmd", lambda cmd, **k: ran.append(cmd) or ("", "", 0))
     monkeypatch.setattr(docker_mgr, "log_action", lambda *a, **k: None)
     monkeypatch.setattr(docker_mgr, "_docker_available", lambda: True)
+    monkeypatch.setattr(docker_mgr, "confirm_action", lambda *a, **k: True)
     docker_mgr.run_docker(prune=True, yes=True)
     assert ran and not any("volume" in c for c in ran)
     docker_mgr.run_docker(prune=True, volumes=True, yes=True)

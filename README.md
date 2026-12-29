@@ -449,7 +449,7 @@ aegis --help
 | `aegis phone --apply` | Apply the recommended settings, each one re-read (`--undo` puts them back) |
 | `aegis pressure --install` | Heavy background work gives way to your apps and waits when memory runs out, now and at every login (`--uninstall` stops it) |
 | `aegis docker` | Docker overview |
-| `aegis docker --prune -y` | Docker full cleanup |
+| `aegis docker --prune` | Docker cleanup, each step asked for (even with `-y`) |
 | `aegis docker --scan` | Docker security audit |
 | `aegis auto --start / --stop` | Start / stop autopilot daemon |
 | `aegis focus / restore` | Focus mode on / off |
