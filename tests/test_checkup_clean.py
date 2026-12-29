@@ -276,3 +276,71 @@ def test_a_backup_kept_among_the_caches_is_not_a_cache(home):
     now = time.time() + 60 * 86400          # ctime cannot be set back
     got = [os.path.basename(p) for p, _ in linux_cleaner.idle_caches(Nothing(), now)[0]]
     assert got == ["goldendict", "mpv"]
+
+
+def test_mac_open_files_keep_their_folder(tmp_path):
+    a, b, log = tmp_path / "a", tmp_path / "ab", tmp_path / "old.log"
+    for p in (a / "f", b / "f", log):
+        _f(p)
+    rows = [{"name": "Caches", "size": 10000, "count": 2, "paths": [str(a), str(b)]},
+            {"name": "Logs", "size": 5000, "count": 1, "paths": [str(log)], "guard": {"root": str(tmp_path)}}]
+    idle, busy = cleaner._split_open(rows, sorted([str(a) + "/f"]))
+    assert [r["paths"] for r in idle] == [[str(b)], [str(log)]] and busy[0]["paths"] == [str(a)]
+    idle, busy = cleaner._split_open(rows, sorted([str(b) + "/"]))            # a running application's folder
+    assert busy[0]["paths"] == [str(b)]
+    idle, busy = cleaner._split_open(rows, None)                              # unknown: whole folders stay
+    assert [r["name"] for r in idle] == ["Logs"] and busy[0]["count"] == 2
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="the creation date cannot be simulated there")
+def test_old_temp_folders_go_whole_or_not_at_all(tmp_path, monkeypatch):
+    for f in ("dead/x/1", "dead/2", "half/1", "half/2", "_MEI12/a", "one.tmp", "new.tmp"):
+        _f(tmp_path / f)
+    now = time.time()
+    fresh = {str(tmp_path / "half/2"), str(tmp_path / "new.tmp")}
+    real = os.lstat
+
+    def aged(p, **k):
+        st = real(p, **k)
+        t = now if str(p) in fresh else now - 10 * 86400
+        return os.stat_result(st[:7] + (int(t),) * 3)
+    monkeypatch.setattr(cleaner.os, "lstat", aged)
+    size, n, paths = cleaner._scan_old_temp_windows(tmp_path, now - 3 * 86400)
+    assert sorted(os.path.basename(p) for p in paths) == ["dead", "one.tmp"] and n == 2 and size > 0
+    guard = {"root": str(tmp_path), "older_than": now - 3 * 86400, "strict": True, "folders": True}
+    assert cleaner._still_old(str(tmp_path / "dead"), guard) and not cleaner._still_old(str(tmp_path / "half"), guard)
+
+
+@linux
+def test_system_files_are_shown_then_removed_by_the_exact_commands(tmp_path, capsys, monkeypatch):
+    old, now = time.time() - 40 * 86400, time.time()
+    _f(tmp_path / "var/cache/apt/archives/a.deb", when=now)
+    _f(tmp_path / "var/log/journal/m/system@1.journal", when=old)
+    _f(tmp_path / "var/log/journal/m/system.journal", when=old)               # the live one
+    _f(tmp_path / "var/lib/systemd/coredump/core.app.1", when=old)
+    _f(tmp_path / "var/lib/systemd/coredump/core.app.2", when=now)
+    rows = linux_cleaner.system_junk(str(tmp_path))
+    assert [r["count"] for r in rows] == [1, 1, 1]
+    ran = []
+    monkeypatch.setattr(linux_cleaner.os, "geteuid", lambda: 0)
+    assert linux_cleaner.run_system(scan=True, call=ran.append, root=str(tmp_path)) == 0 and ran == []
+    assert linux_cleaner.run_system(force_yes=True, call=lambda a: ran.append(a) or 0, root=str(tmp_path)) == 0
+    assert [a[0] for a in ran] == ["apt-get", "journalctl", "find"]
+    subprocess.run(ran[2], check=True)                                        # the real find, on the fake root
+    assert sorted(os.listdir(tmp_path / "var/lib/systemd/coredump")) == ["core.app.2"]
+
+
+def test_the_page_gets_one_checkup_at_a_time(monkeypatch):
+    from macmon_core import app_webui
+    runs = []
+    monkeypatch.setattr(app_webui, "_CHECKUP", {"lock": app_webui.threading.Lock(), "last": None})
+    monkeypatch.setattr(checkup, "report", lambda: runs.append(1) or {"parts": {}, "todo": [], "failed": []})
+    t = [1000.0]
+    assert app_webui.checkup_dict(clock=lambda: t[0])["at"] == 1000.0
+    t[0] += 60
+    app_webui.checkup_dict(clock=lambda: t[0])
+    assert len(runs) == 1
+    app_webui.checkup_dict("1", clock=lambda: t[0])
+    t[0] += 700
+    app_webui.checkup_dict(clock=lambda: t[0])
+    assert len(runs) == 3

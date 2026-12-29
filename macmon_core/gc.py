@@ -3,6 +3,7 @@
 import json
 import os
 import queue
+import re
 import shutil
 import threading
 import time
@@ -17,6 +18,7 @@ from .cleaner import trash_note
 from .config import load_config
 from .platform_compat import IS_LINUX, prune_junctions, trash_refusal
 from .utils import (
+    MACMON_DIR,
     confirm_action,
     console,
     dir_size,
@@ -98,9 +100,29 @@ def _delete_paths(paths: list[str], permanent: bool, stale_cutoff: float = None)
             size = dir_size(p) if p.is_dir() else disk_bytes(p.lstat())
         except OSError:
             size = 0
+        if (p / "pyvenv.cfg").is_file():
+            _keep_package_list(p)
         if _trash_or_rm(p, permanent) and not p.exists():
             freed += size
     return freed
+
+
+def _keep_package_list(venv: Path):
+    """Write down what a virtual environment held, to be able to build it again."""
+    names = sorted(m.group(1).replace("-", "==", 1) for pat in ("lib/python*/site-packages", "Lib/site-packages")
+                   for sp in venv.glob(pat) for d in sp.glob("*.dist-info")
+                   if (m := re.match(r"(.+-[^-]+)\.dist-info$", d.name)))
+    if not names:
+        return
+    try:
+        folder = MACMON_DIR / "venvs"
+        folder.mkdir(parents=True, exist_ok=True)
+        slug = re.sub(r"[^\w.-]+", "_", str(venv.parent).strip("/\\"))[-120:]
+        dest = folder / f"{slug}.txt"
+        dest.write_text(f"# {venv}\n" + "\n".join(names) + "\n", encoding="utf-8")
+        console.print(f"[dim]  Its {len(names)} packages are listed in {dest}[/]")
+    except OSError:
+        pass
 
 
 def package_caches() -> list[dict]:
@@ -125,7 +147,8 @@ def collect(say=lambda msg: None) -> dict:
         packages, docker, stores = pool.submit(package_caches), pool.submit(_check_docker), pool.submit(_find_stores)
         tree = _walk_projects(_project_bases(cfg.get("project_dirs") or ()))
         found = [_find_stale_node_modules(cfg.get("node_modules_stale_days", 14), tree),
-                 _find_stale_venvs(cfg.get("venv_stale_days", 14), tree), _find_pycache(tree), _find_ds_store()]
+                 _find_stale_venvs(cfg.get("venv_stale_days", 14), tree), _find_pycache(cfg.get("node_modules_stale_days", 14), tree),
+                 _find_ds_store()]
         say("Checking Homebrew, simulators and Go...")
         derived = Path.home() / "Library/Developer/Xcode/DerivedData"
         found.append(_category("Xcode DerivedData", [derived] if derived.exists() else []))
@@ -151,7 +174,10 @@ def run_gc(
         task = progress.add_task("Scanning dev garbage...", total=None)
         found = collect(lambda m: progress.update(task, description=m))
         progress.remove_task(task)
-    categories, stores = found["categories"], found["stores"]
+    stores = found["stores"]
+    # what does not come back by itself is never part of the total nor of --all
+    by_hand = [c for c in found["categories"] if c.get("optional")]
+    categories = [c for c in found["categories"] if not c.get("optional")]
 
     # Display
     total_size = sum(c["size"] for c in categories)
@@ -170,6 +196,14 @@ def run_gc(
 
     if not found["complete"]:
         console.print("[yellow]The projects were not all visited in time: there may be more.[/]")
+    if by_hand:
+        t = Table(title="Not rebuilt by themselves: `aegis gc --clean` asks for each, --all leaves them", border_style="yellow")
+        t.add_column("Category", overflow="fold")
+        t.add_column("Items", justify="right")
+        t.add_column("Size", justify="right")
+        for c in by_hand:
+            t.add_row(c["name"], str(c["count"]), format_size(c["size"]))
+        console.print(t)
     if stores:
         kept = Table(title="Kept: big stores of your tools (never removed here)", border_style="dim")
         for col, kw in (("Store", {"overflow": "fold"}), ("Size", {"justify": "right"}),
@@ -179,7 +213,8 @@ def run_gc(
             kept.add_row(c["name"], format_size(c["size"]), c["hint"])
         console.print(kept)
 
-    if scan or total_size == 0:
+    asked = clean and by_hand
+    if scan or (total_size == 0 and not asked):
         if total_size == 0:
             console.print("[green]No dev garbage found![/]")
         else:
@@ -190,7 +225,7 @@ def run_gc(
         if confirm_action(f"Clean {format_size(total_size)} of dev garbage?", force_yes=force_yes):
             _execute_gc(categories, permanent, force_yes)
     elif clean:
-        _interactive_gc(categories, permanent)
+        _interactive_gc(categories + by_hand, permanent)
 
 
 def _execute_gc(categories: list[dict], permanent: bool = False, force_yes: bool = False):
@@ -314,7 +349,8 @@ def _project_active(project: Path, cutoff: float, limit: int = None) -> bool:
         if d == home:
             break
         if (d / ".git").exists():
-            if _latest_mtime([d / ".git/logs/HEAD", d / ".git/HEAD"]) >= cutoff:
+            git = _git_dir(d)
+            if _latest_mtime([git / "logs/HEAD", git / "HEAD"]) >= cutoff:
                 return True
             break
     seen = 0
@@ -332,6 +368,31 @@ def _project_active(project: Path, cutoff: float, limit: int = None) -> bool:
     except OSError:
         return True
     return False
+
+
+def _git_dir(project: Path) -> Path:
+    """Where the history of ``project`` is: its .git folder, or the one a
+    worktree's or a submodule's .git FILE points to."""
+    git = project / ".git"
+    try:
+        if git.is_file():
+            text = git.read_text(encoding="utf-8", errors="replace").strip()
+            if text.startswith("gitdir:"):
+                return (project / text[7:].strip()).resolve()
+    except OSError:
+        pass
+    return git
+
+
+def _project_root(path: Path) -> Path:
+    """The repository around ``path``, else the folder that holds it."""
+    home = Path.home()
+    for d in path.parents:
+        if d == home:
+            break
+        if (d / ".git").exists():
+            return d
+    return path.parent
 
 
 def _search_bases(*names: str) -> list[Path]:
@@ -488,12 +549,20 @@ def _find_stale_venvs(stale_days: int, tree: dict = None) -> dict:
     stale = [d for d in tree["venvs"]
              if 0 < _latest_mtime([d.parent / m for m in markers] + [d / "bin", d / "Scripts"]) < cutoff
              and not _project_active(d.parent, cutoff)]
-    return _category(f"Stale venvs (>{stale_days}d)", stale, stale_cutoff=cutoff)
+    return _category(f"Stale venvs (>{stale_days}d)", stale, stale_cutoff=cutoff, optional=True)
 
 
-def _find_pycache(tree: dict = None) -> dict:
+def _find_pycache(stale_days: int = 14, tree: dict = None) -> dict:
+    """Those of the projects nobody works on: the others would be written again at once."""
+    cutoff = time.time() - stale_days * 86400
     tree = tree or _walk_projects(_project_bases())
-    return _category("__pycache__ dirs", tree["pycache"])
+    by_root: dict[Path, list[Path]] = {}
+    for d in tree["pycache"]:
+        by_root.setdefault(_project_root(d), []).append(d)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        active = list(pool.map(lambda r: _project_active(r, cutoff), by_root))
+    stale = [d for a, dirs in zip(active, by_root.values()) if not a for d in dirs]
+    return _category(f"Stale __pycache__ (>{stale_days}d)", stale, stale_cutoff=cutoff)
 
 
 # Big stores of the developer tools. Never removed from here: a build may be using
@@ -584,6 +653,7 @@ def _check_docker() -> list[dict]:
                 "count": count,
                 "paths": [],
                 "action": "docker_prune",
+                "optional": True,           # what was written inside them is lost for good
                 "commands": [["docker", "container", "prune", "-f"]],
             })
 

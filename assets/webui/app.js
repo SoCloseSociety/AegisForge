@@ -360,6 +360,28 @@ async function loadHealth(force) {
       checks.length > 9 ? h("div", { class: "muted", style: { fontSize: "11px" } }, `+${checks.length - 9} more (aegis health)`) : null));
   } catch (e) { show(box, errBox("health check failed: " + e.message, () => loadHealth(true))); }
 }
+// Everything at once: read-only, on demand (it takes a minute).
+const CK_LEVEL = { fail: ["fail", "Important"], warn: ["warn", "To check"], info: ["", "Possible"] };
+const CK_GO = { security: "security", clean: "clean", memory: "processes" };
+function checkupItem(t) {
+  const [tone, say] = CK_LEVEL[t.level] || CK_LEVEL.info;
+  const cut = t.what.indexOf(": "), head = cut < 0 ? t.what : t.what.slice(0, cut), rest = cut < 0 ? "" : t.what.slice(cut + 2);
+  return h("div", { class: "sec-item st-" + (t.level === "info" ? "unknown" : t.level) },
+    h("div", { class: "row" }, h("span", { class: "badge" + (tone ? " badge-" + tone : "") }, say), h("span", { class: "nm" }, head), rest ? h("span", { class: "dt" }, rest) : null,
+      CK_GO[t.part] ? h("button", { class: "btn btn-ghost btn-sm", type: "button", onclick: () => go(CK_GO[t.part]) }, "Open") : null),
+    h("details", { class: "more" }, h("summary", null, "Show technical detail"), h("ul", { class: "raw" }, [t.how].concat(t.items || []).filter(Boolean).map((x) => h("li", null, x)))));
+}
+async function runCheckup() {
+  const b = $("checkup-go"), box = $("checkup"); if (b.disabled) return; b.disabled = true;
+  show(box, working("looking at the whole machine, about a minute..."), skeleton(4));
+  try {
+    const d = await get("/api/checkup?fresh=1"), parts = Object.values(d.parts || {});
+    show(box, h("div", { class: "ck-parts" }, parts.map((p) => h("div", { class: "ck-part" + (p.error ? " is-bad" : "") }, h("span", null, p.name), h("b", null, p.summary)))),
+      d.todo.length ? h("div", { class: "sec-list" }, d.todo.map(checkupItem)) : h("div", { class: "calm" }, ico("check"), d.failed.length ? "Nothing found in what could be read." : "Nothing to do."));
+  } catch (e) { show(box, errBox("checkup failed: " + e.message, runCheckup)); }
+  finally { b.disabled = false; }
+}
+$("checkup-go").addEventListener("click", runCheckup);
 $("health-refresh").addEventListener("click", () => loadHealth(true));
 views.overview = { enter() { tick(); loadHealth(false); } };
 

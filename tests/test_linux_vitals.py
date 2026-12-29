@@ -318,7 +318,7 @@ def test_root_owned_places_are_reported_not_offered(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     monkeypatch.setenv("HOME", str(tmp_path))
     rows = lc.report_only(str(tmp_path))
-    assert [(r["name"], r["count"], r["command"]) for r in rows] == [("APT package archives", 1, "sudo apt clean")]
+    assert [(r["name"], r["count"], r["command"]) for r in rows] == [("APT package archives", 1, "aegis clean --system")]
 
 
 # ── disk walkers stay on one volume ──────────────────────────────────────

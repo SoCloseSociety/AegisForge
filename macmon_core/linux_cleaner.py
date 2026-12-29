@@ -426,11 +426,78 @@ def report_only(root: str = "/") -> list[dict]:
         out.append({"name": f"Installers in Downloads (unused for {INSTALLER_DAYS} days)", "size": size,
                     "count": len(paths), "command": "your files: look in ~/Downloads"})
     for name, top, suffix, cmd in (
-            ("APT package archives", r / "var/cache/apt/archives", ".deb", "sudo apt clean"),
-            ("System + user journal", r / "var/log/journal", ".journal", "sudo journalctl --vacuum-time=14d"),
-            ("Core dumps", r / "var/lib/systemd/coredump", "", "`coredumpctl list` says what crashed, then sudo rm /var/lib/systemd/coredump/core.*"),
+            ("APT package archives", r / "var/cache/apt/archives", ".deb", "aegis clean --system"),
+            ("System + user journal", r / "var/log/journal", ".journal", "aegis clean --system"),
+            ("Core dumps", r / "var/lib/systemd/coredump", "", "`coredumpctl list` says what crashed, then aegis clean --system"),
             ("Trash", trash / "files", "", "gio trash --empty")):
         size, n = _tree_size(top, suffix)
         if n:
             out.append({"name": name, "size": size, "count": n, "command": cmd})
     return out
+
+
+# ── `aegis clean --system`: what only the administrator can remove ───────
+
+JOURNAL_DAYS, DUMP_DAYS = 14, 3
+
+
+def system_junk(root: str = "/", now: float | None = None) -> list[dict]:
+    """[{name, size, count, command}]: the size is what the command really frees."""
+    r, now = Path(root), now or time.time()
+    dumps = r / "var/lib/systemd/coredump"
+
+    def old(top, days, match):
+        files = [st for path, st in _files(str(top), _Budget())
+                 if match(os.path.basename(path)) and (days == 0 or now - st.st_mtime > (days + 1) * 86400)]
+        return sum(st.st_blocks * 512 for st in files), len(files)
+    out = []
+    for name, (size, n), cmd in (
+            ("APT package archives", old(r / "var/cache/apt/archives", 0, lambda f: f.endswith(".deb")), ["apt-get", "clean"]),
+            (f"Journals older than {JOURNAL_DAYS} days", old(r / "var/log/journal", JOURNAL_DAYS, lambda f: "@" in f),
+             ["journalctl", f"--vacuum-time={JOURNAL_DAYS + 1}d"]),
+            (f"Core dumps older than {DUMP_DAYS} days", old(dumps, DUMP_DAYS, lambda f: f.startswith("core.")),
+             ["find", str(dumps), "-xdev", "-maxdepth", "1", "-type", "f", "-name", "core.*", "-mtime", f"+{DUMP_DAYS}",
+              "-delete"])):
+        if n:
+            out.append({"name": name, "size": size, "count": n, "command": cmd})
+    return out
+
+
+def run_system(scan=False, force_yes=False, json_out=False, call=None, root: str = "/") -> int:
+    """Show, ask, then run each command as the administrator. These files do not go to the Trash."""
+    import json
+    import subprocess
+    import sys
+
+    from .utils import confirm_action, console, format_size, log_action
+    rows = system_junk(root)
+    if json_out:
+        print(json.dumps(rows))
+        return 0
+    if not rows:
+        console.print("[green]No old system file to remove.[/]")
+        return 0
+    for r in rows:
+        console.print(f"  {r['name']}: {format_size(r['size'])}, {r['count']} file(s)", markup=False)
+        console.print(f"    {' '.join(r['command'])}", style="dim", markup=False)
+    if scan:
+        console.print("\n[dim]Preview only. Without --scan it asks, then uses the administrator password.[/]")
+        return 0
+    if not confirm_action(f"Remove {format_size(sum(r['size'] for r in rows))} for good (not to the Trash)?",
+                          force_yes=force_yes):
+        return 0
+    ask = [] if os.geteuid() == 0 else ["sudo"] if sys.stdin.isatty() else ["pkexec"]
+    call = call or (lambda argv: subprocess.run(argv, timeout=600).returncode)
+    failed = 0
+    for r in rows:
+        try:
+            rc = call(ask + r["command"])
+        except (OSError, subprocess.TimeoutExpired) as e:
+            rc = str(e)
+        failed += rc != 0
+        console.print(f"  {r['name']}: " + ("done" if rc == 0 else f"failed ({rc})"), markup=False)
+    left = sum(r["size"] for r in system_junk(root))
+    freed = max(0, sum(r["size"] for r in rows) - left)
+    console.print(f"Freed {format_size(freed)}.")
+    log_action("clean_system", f"freed {format_size(freed)}")
+    return 1 if failed else 0

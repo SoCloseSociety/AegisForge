@@ -320,7 +320,7 @@ class TestGcStale:
         _write(home / "code/p/.venv/pyvenv.cfg")
         _write(home / "code/p/.venv/lib/__pycache__/a.pyc", b"12")
         _write(home / "code/p/__pycache__/a.pyc", b"123")
-        assert gcmod._find_pycache()["size"] == 3
+        assert gcmod._find_pycache(-1)["size"] == 3
 
 
 def test_docker_preview_lists_every_container_the_prune_removes(monkeypatch):

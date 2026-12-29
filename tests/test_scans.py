@@ -145,3 +145,61 @@ def test_busiest_names_a_program_that_works():
     finally:
         p.kill()
         p.wait()
+
+
+# ── what `aegis gc` must not take by itself ──
+
+DAY = 86400
+
+
+def _aged(top, days):
+    t = time.time() - days * DAY
+    for root, dirs, files in os.walk(top):
+        for n in files + dirs:
+            os.utime(os.path.join(root, n), (t, t))
+
+
+def test_pycache_of_a_project_in_use_is_left(tmp_path):
+    for name in ("live", "dead"):
+        _f(tmp_path / name / ".git/logs/HEAD")
+        _f(tmp_path / name / "pkg/deep/__pycache__/a.pyc")
+        _f(tmp_path / name / "other/main.py")
+    _aged(tmp_path, 60)
+    os.utime(tmp_path / "live/other/main.py")                 # edited elsewhere in the same repository
+    r = gcmod._find_pycache(14, gcmod._walk_projects([tmp_path]))
+    assert r["paths"] == [str(tmp_path / "dead/pkg/deep/__pycache__")]
+
+
+def test_a_commit_in_a_worktree_counts_as_work(tmp_path):
+    main, tree = tmp_path / "main", tmp_path / "tree"
+    _f(main / ".git/worktrees/tree/logs/HEAD")
+    _f(main / ".git/worktrees/tree/HEAD")
+    _f(tree / ".git", f"gitdir: {main / '.git/worktrees/tree'}\n")
+    _f(tree / "web/package.json")
+    _aged(tmp_path, 60)
+    assert gcmod._project_active(tree / "web", time.time() - 14 * DAY) is False
+    os.utime(main / ".git/worktrees/tree/logs/HEAD")
+    assert gcmod._project_active(tree / "web", time.time() - 14 * DAY) is True
+
+
+def test_environments_and_containers_are_asked_one_by_one(tmp_path, monkeypatch, capsys):
+    npm = {"name": "npm cache", "size": 5000, "count": 1, "paths": [], "action": "delete"}
+    venv = {"name": "Stale venvs (>14d)", "size": 9000, "count": 1, "paths": [], "action": "delete", "optional": True}
+    monkeypatch.setattr(gcmod, "collect", lambda say=None: {"categories": [npm, venv], "stores": [], "complete": True})
+    got = {}
+    monkeypatch.setattr(gcmod, "_execute_gc", lambda cats, *a: got.update(all=[c["name"] for c in cats]))
+    monkeypatch.setattr(gcmod, "_interactive_gc", lambda cats, *a: got.update(ask=[c["name"] for c in cats]))
+    gcmod.run_gc(all_gc=True, force_yes=True)
+    gcmod.run_gc(clean=True)
+    assert got == {"all": ["npm cache"], "ask": ["npm cache", "Stale venvs (>14d)"]}
+
+
+def test_a_removed_environment_leaves_its_package_list(tmp_path, monkeypatch):
+    monkeypatch.setattr(gcmod, "MACMON_DIR", tmp_path / "state")
+    v = tmp_path / "app/.venv"
+    _f(v / "pyvenv.cfg")
+    for d in ("requests-2.32.0", "typing_extensions-4.12.2"):
+        _f(v / f"lib/python3.12/site-packages/{d}.dist-info/METADATA")
+    gcmod._keep_package_list(v)
+    text = next((tmp_path / "state/venvs").iterdir()).read_text()
+    assert text.splitlines()[1:] == ["requests==2.32.0", "typing_extensions==4.12.2"]

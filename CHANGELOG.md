@@ -18,12 +18,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `aegis health` on Linux: processor and disk are judged by the time programs waited for them, with the names of the busiest programs, instead of the length of the queue.
 - `aegis gc` lists the big stores of your tools (models, Gradle, uv, pnpm, test browsers, Android devices) with the command that empties each. It never removes them.
 
+- **`aegis clean --system`** (Linux): package archives, journals older than two weeks and old crash dumps, shown first, removed with the administrator password.
+- The page has a "Full checkup" card: the same report as `aegis checkup`.
+
 ### Changed
+- `aegis gc` leaves the `__pycache__` of the projects you work on. Virtual environments and stopped containers, which do not come back by themselves, are shown apart: `--clean` asks for each, `--all` leaves them, and the package list of a removed environment is kept in `~/.macmon/venvs`.
+- macOS: a full clean checks which files are open and leaves what a program uses.
+- Windows: old temporary folders go whole or not at all, one Recycle Bin entry instead of thousands.
 - `aegis gc` finds projects wherever they are, data disks included, and visits them once instead of three times. `gc.project_dirs` adds folders.
 - After a clean, the tools say that the files are in the Trash and that emptying it gives the space back.
 - `aegis gc` skips a cache that a running program uses (Linux).
 
 ### Fixed
+- `aegis gc` did not see the recent commits of a git worktree and could call its dependencies unused.
 - macOS: a full clean offered the cache of a browser that was open, alone or inside its parent folder. It is now left alone and reported, and a browser started after the scan is skipped.
 - Linux: a dated copy or a backup kept in `~/.cache` was offered as an unused cache.
 - `aegis checkup` names what a security finding is about.

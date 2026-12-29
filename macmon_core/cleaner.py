@@ -1,5 +1,6 @@
 """CCleaner-equivalent system cleaner for macmon."""
 
+import bisect
 import json
 import os
 import re
@@ -246,7 +247,15 @@ def run_cleaner(
     permanent: bool = False,
     force_yes: bool = False,
     json_out: bool = False,
+    system: bool = False,
 ):
+    if system:
+        if not IS_LINUX:
+            console.print("[yellow]--system is for Linux: package archives, old journals and crash dumps.[/]")
+            return
+        from . import linux_cleaner
+        linux_cleaner.run_system(scan=scan, force_yes=force_yes, json_out=json_out)
+        return
     if permanent and not force_yes:
         console.print("[red bold]WARNING: --permanent will PERMANENTLY DELETE files (no Trash)![/]")
         if not confirm_action("Are you sure you want permanent deletion?"):
@@ -342,7 +351,7 @@ def not_touched() -> list[dict]:
         return linux_cleaner.report_only()
     held = _split_browsers()[1] if _held is None else _held
     out = [{"name": r["name"], "size": r["size"], "count": r["count"],
-            "command": "in use: close the program, then scan again"} for r in held]
+            "command": "in use: close the program, then scan again"} for r in held if r["size"] > 0]
     return out + _old_installers() + _trash_size()
 
 
@@ -422,7 +431,69 @@ def _scan_all(progress=None) -> list[dict]:
     # promise the same bytes twice.
     results.extend(_scan_user_caches({p for r in results for p in r["paths"]},
                                      held={p for r in _held for p in r["paths"]}))
+    if IS_MAC:
+        say("Checking what is open...")
+        results, busy = _split_open(results, open_files())
+        _held = _held + busy
     return results
+
+
+# Folders that belong to an application while it runs, open file or not
+_APP_FOLDERS = (("Library/Application Support/Code/logs", "/Visual Studio Code.app/"),
+                ("Library/Application Support/Code/CachedData", "/Visual Studio Code.app/"),
+                ("Library/Application Support/Slack/Cache", "/Slack.app/"),
+                ("Library/Application Support/Spotify/PersistentCache", "/Spotify.app/"))
+
+
+def open_files() -> list[str] | None:
+    """Every file open on this Mac, sorted, plus the folders of the running
+    applications above; None when it could not be read."""
+    out, _, _ = run_cmd(["/usr/sbin/lsof", "-n", "-P", "-w", "-Fn"], timeout=45)   # rc 1 is usual: some are refused
+    files = {ln[1:] for ln in out.splitlines() if ln.startswith("n/")}
+    if len(files) < 50:
+        return None
+    running = {p.info["exe"] or "" for p in psutil.process_iter(["exe"])}
+    for folder, app in _APP_FOLDERS:
+        if any(app in e for e in running):
+            files.add(str(Path.home() / folder) + "/")
+    return sorted(files)
+
+
+def _is_open(path: str, files: list[str]) -> bool:
+    """``path`` is open, holds something open, or belongs to a running application."""
+    i = bisect.bisect_left(files, path)
+    if i < len(files) and files[i] == path:
+        return True
+    i = bisect.bisect_left(files, path + "/")
+    return i < len(files) and files[i].startswith(path + "/")
+
+
+def _split_open(rows: list[dict], files: list[str] | None) -> tuple[list[dict], list[dict]]:
+    """(what nothing uses, what is in use). When the open files are unknown, a
+    whole folder counts as in use; old temp files and logs have their own guard."""
+    idle, busy = [], []
+    for r in rows:
+        if files is None:
+            taken = [] if r.get("guard") else list(r["paths"])
+        else:
+            taken = [p for p in r["paths"] if _is_open(p, files)]
+        if not taken:
+            idle.append(r)
+            continue
+        gone = set(taken)
+        size = sum(_path_size(p) for p in taken)
+        busy.append({"name": r["name"], "size": size, "count": len(taken), "paths": taken})
+        rest = [p for p in r["paths"] if p not in gone]
+        if rest:
+            idle.append(dict(r, paths=rest, count=len(rest), size=max(0, r["size"] - size)))
+    return idle, busy
+
+
+def _path_size(p: str) -> int:
+    try:
+        return dir_size(Path(p)) if os.path.isdir(p) else disk_bytes(os.lstat(p))
+    except OSError:
+        return 0
 
 
 def _last_change(st) -> float:
@@ -441,9 +512,13 @@ def _still_old(path: str, guard: dict) -> bool:
         st = os.lstat(path)
     except OSError:
         return False
-    age = _last_change(st) if guard.get("strict") else st.st_mtime
-    if not stat.S_ISREG(st.st_mode) or not age < guard["older_than"]:
-        return False
+    if stat.S_ISDIR(st.st_mode) and guard.get("folders"):
+        if not _all_old(path, guard["older_than"]):
+            return False
+    else:
+        age = _last_change(st) if guard.get("strict") else st.st_mtime
+        if not stat.S_ISREG(st.st_mode) or not age < guard["older_than"]:
+            return False
     root = os.path.realpath(guard["root"]).rstrip(os.sep) + os.sep
     return (os.path.realpath(os.path.dirname(path)).rstrip(os.sep) + os.sep).startswith(root)
 
@@ -456,8 +531,12 @@ def _clean_paths(paths: list[str], permanent: bool = False, guard: dict = None) 
     if IS_LINUX:         # something may have been opened since the preview
         from . import linux_cleaner
         paths = linux_cleaner.still_idle(paths)
+    opened = open_files() if IS_MAC and paths else []
     for path in paths:
         try:
+            if (opened is None and not guard and os.path.isdir(path)) or (opened and _is_open(path, opened)):
+                console.print(f"[yellow]  Skipped (in use): {path}[/]")
+                continue
             if guard and not _still_old(path, guard):
                 continue
             p = Path(path)
@@ -560,10 +639,12 @@ def _scan_system_junk() -> list[dict]:
     # is per-OS: macOS TMPDIR + /private/tmp, Linux /tmp, Windows TEMP/TMP.
     three_days_ago = time.time() - 3 * 86400
     for tmppath in temp_dirs():
-        size, count, paths = _scan_old_files(tmppath, three_days_ago, strict=True)
+        size, count, paths = (_scan_old_temp_windows if IS_WINDOWS else _scan_old_files)(
+            tmppath, three_days_ago, strict=True)
         name = "System Temp (old)" if str(tmppath) in ("/private/tmp", "/tmp") else "User Temp Files"
         results.append({"name": name, "size": size, "count": count, "paths": paths,
-                        "guard": {"root": str(tmppath), "older_than": three_days_ago, "strict": True}})
+                        "guard": {"root": str(tmppath), "older_than": three_days_ago, "strict": True,
+                                                       "folders": IS_WINDOWS}})
 
     if IS_WINDOWS:
         from . import windows_system
@@ -639,6 +720,59 @@ def _scan_old_files(directory: Path, cutoff: float, strict: bool = False,
             count += 1
             paths.append(full)
     return total_size, count, paths
+
+
+def _born(st) -> float:
+    return getattr(st, "st_birthtime", st.st_ctime)
+
+
+def _all_old(folder: str, cutoff: float) -> bool:
+    """Nothing in ``folder`` changed or arrived since ``cutoff``, and all of it could be read."""
+    def stop(e):
+        raise e
+    try:
+        for root, dirs, files in os.walk(folder, onerror=stop):
+            for n in dirs:
+                p = os.path.join(root, n)
+                if os.path.islink(p) or is_junction(Path(p)):
+                    return False
+            for n in files:
+                st = os.lstat(os.path.join(root, n))
+                if not stat.S_ISREG(st.st_mode) or max(_last_change(st), _born(st)) >= cutoff:
+                    return False
+    except OSError:
+        return False
+    return True
+
+
+def _scan_old_temp_windows(directory: Path, cutoff: float, strict: bool = True) -> tuple[int, int, list[str]]:
+    """Old entries of %TEMP%, whole: a folder goes entirely or not at all. A
+    profile half emptied under a browser that still uses it is worse than none,
+    and the Recycle Bin gets one entry instead of thousands."""
+    total, paths = 0, []
+    try:
+        entries = list(os.scandir(directory))
+    except OSError:
+        return 0, 0, []
+    for e in entries:
+        if e.name.startswith("_MEI") or _is_protected_temp_name(e.name):
+            continue                       # a running one-file PyInstaller program lives in _MEI*
+        try:
+            if e.is_symlink() or is_junction(Path(e.path)):
+                continue
+            st = os.lstat(e.path)
+            if stat.S_ISDIR(st.st_mode):
+                if _born(st) < cutoff and _all_old(e.path, cutoff):
+                    size = dir_size(Path(e.path))
+                    if size:
+                        total += size
+                        paths.append(e.path)
+            elif stat.S_ISREG(st.st_mode) and max(_last_change(st), _born(st)) < cutoff:
+                total += disk_bytes(st)
+                paths.append(e.path)
+        except OSError:
+            continue
+    return total, len(paths), paths
 
 
 def _scan_dir_all(directory: Path) -> tuple[int, int, list[str]]:

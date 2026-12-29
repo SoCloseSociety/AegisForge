@@ -59,9 +59,12 @@ def _clean() -> dict:
 def _developer() -> dict:
     from . import gc
     r = gc.collect()
-    size = sum(c["size"] for c in r["categories"])
-    todo = [{"level": "info", "what": f"{format_size(size)} left by developer tools: " + _names(r["categories"]),
+    cats = [c for c in r["categories"] if not c.get("optional")]
+    size = sum(c["size"] for c in cats)
+    todo = [{"level": "info", "what": f"{format_size(size)} left by developer tools: " + _names(cats),
              "how": "aegis gc --clean"}] if size >= WORTH else []
+    todo += [{"level": "info", "what": f"{c['name']}: {format_size(c['size'])}, not rebuilt by themselves",
+              "how": "aegis gc --clean"} for c in r["categories"] if c.get("optional") and c["size"] >= WORTH]
     return {"size": size, "summary": format_size(size) + ("" if r["complete"] else " or more"), "todo": todo}
 
 

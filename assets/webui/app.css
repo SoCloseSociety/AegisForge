@@ -738,3 +738,11 @@ body[data-view="overview"] .age { margin-left: auto; }
   .nav-item > [class*="-dot"] { position: absolute; top: 5px; right: 10px; margin: 0; }
 }
 @media (max-width: 420px) { .tabs { flex-wrap: wrap; } }
+
+/* Full checkup: one tile per part, wrapping down to 280 px */
+.ck-parts { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: var(--sp-3); }
+.ck-part { flex: 1 1 130px; min-width: 0; padding: 9px 12px; border-radius: var(--r-sm); background: var(--bg-2); border: 1px solid var(--border); }
+.ck-part span { display: block; color: var(--muted); font-size: var(--fs-sm); }
+.ck-part b { color: var(--text); overflow-wrap: anywhere; }
+.ck-part.is-bad b { color: var(--sev-critical); }
+.sec-item .dt { overflow-wrap: anywhere; }

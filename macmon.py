@@ -189,6 +189,7 @@ def clean(
     recent: bool = typer.Option(False, "--recent", help="Clear recent items"),
     schedule: bool = typer.Option(False, "--schedule", help="Set auto-clean schedule"),
     permanent: bool = typer.Option(False, "--permanent", help="Use rm -rf instead of Trash"),
+    system: bool = typer.Option(False, "--system", help="Linux: package archives, old journals, crash dumps (administrator)"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation"),
     json_out: bool = typer.Option(False, "--json", help="JSON output"),
 ):
@@ -198,7 +199,7 @@ def clean(
         scan=scan, run=run, all_clean=all_clean, module=module,
         browsers=browsers, all_browsers=all_browsers, browser=browser,
         cookies=cookies, cache=cache, clipboard=clipboard, recent=recent,
-        schedule=schedule, permanent=permanent, force_yes=yes, json_out=json_out,
+        schedule=schedule, permanent=permanent, force_yes=yes, json_out=json_out, system=system,
     )
 
 

@@ -7,6 +7,7 @@ which serves the app page (``assets/webui/``) and its READ-only JSON:
   /api/status     vitals + FORGE findings + alerts (the 60s sampler's rows)
   /api/history    the last n samples (sparklines)
   /api/health     aegis health: score + checks
+  /api/checkup    everything at once: a minute, kept ten minutes (?fresh=1 looks again)
   /api/processes  the process table (+ a ``protected`` flag per row)
   /api/security   the security scan: score + findings
   /api/docker     overview + containers + images + volumes
@@ -149,6 +150,24 @@ def health_dict() -> dict:
     from . import health
     checks = health._run_all_checks()
     return {"score": health._calculate_score(checks), "checks": checks, "at": time.time()}
+
+
+_CHECKUP = {"lock": threading.Lock(), "last": None}
+CHECKUP_TTL_S = 600
+
+
+def checkup_dict(fresh: str = "", clock=time.time) -> dict:
+    """The whole report, one run at a time: it takes a minute, and a second
+    page asking meanwhile gets the same one. ``fresh=1`` ignores the kept one."""
+    from . import checkup
+    asked = clock()
+    with _CHECKUP["lock"]:
+        last = _CHECKUP["last"]
+        if last and (last["at"] >= asked or (not fresh and asked - last["at"] < CHECKUP_TTL_S)):
+            return last
+        r = checkup.report()
+        _CHECKUP["last"] = {**r, "at": clock()}
+        return _CHECKUP["last"]
 
 
 def processes_dict(sort_by: str = "cpu") -> dict:
@@ -469,6 +488,8 @@ class _Handler(BaseHTTPRequestHandler):
             return _json(history_dict(int(one("n", 60) or 60)))
         if path == "/api/health":
             return _json(health_dict())
+        if path == "/api/checkup":
+            return _json(checkup_dict(one("fresh", "")))
         if path == "/api/processes":
             return _json(processes_dict(one("sort", "cpu")))
         if path == "/api/security":
