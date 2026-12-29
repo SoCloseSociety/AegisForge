@@ -21,7 +21,7 @@ uvx --from git+https://github.com/SoCloseSociety/AegisForge aegis gc --scan
   <img src="https://img.shields.io/badge/macOS-12%2B-575ECF?style=flat-square&logo=apple&logoColor=white" alt="macOS 12+">
   <img src="https://img.shields.io/badge/Windows%20%7C%20Linux-core-575ECF?style=flat-square" alt="Windows and Linux core support">
   <img src="https://img.shields.io/badge/license-MIT-575ECF?style=flat-square" alt="License">
-  <img src="https://img.shields.io/badge/modules-36-575ECF?style=flat-square" alt="37 modules">
+  <img src="https://img.shields.io/badge/modules-38-575ECF?style=flat-square" alt="38 modules">
   <img src="https://img.shields.io/badge/commands-34-575ECF?style=flat-square" alt="34 commands">
   <img src="https://img.shields.io/badge/telemetry-none-brightgreen?style=flat-square" alt="No telemetry">
   <img src="https://img.shields.io/badge/cost-$0-brightgreen?style=flat-square" alt="Zero Cost">
@@ -49,7 +49,7 @@ uvx --from git+https://github.com/SoCloseSociety/AegisForge aegis gc --scan
 
 If you have ever searched for *"how to clean my Mac"*, *"free CCleaner alternative for macOS"*, *"free up disk space on Mac"*, *"why is my Mac slow"*, or *"macOS system monitor CLI"* -- this is the tool, and it never phones home.
 
-**34 commands** · **37 modules** · **Live dashboard** · **Sentinel always-on watchdog** · **Keyboard shortcuts that execute real actions** · **Autopilot daemon** · **Thermal management** · **Security &amp; malware scanner** · **Docker manager** · **100% local, zero telemetry**
+**34 commands** · **38 modules** · **Live dashboard** · **Sentinel always-on watchdog** · **Keyboard shortcuts that execute real actions** · **Autopilot daemon** · **Thermal management** · **Security &amp; malware scanner** · **Docker manager** · **100% local, zero telemetry**
 
 ### Why developers pick AegisForge
 
@@ -443,6 +443,7 @@ aegis --help
 | `aegis security --quarantine <proc>` | Kill + block process |
 | `aegis phone` | Android phone: battery and settings, as a plan (changes nothing) |
 | `aegis phone --apply` | Apply the recommended settings, each one re-read (`--undo` puts them back) |
+| `aegis pressure --install` | Heavy background work gives way to your apps and waits when memory runs out, now and at every login (`--uninstall` stops it) |
 | `aegis docker` | Docker overview |
 | `aegis docker --prune -y` | Docker full cleanup |
 | `aegis docker --scan` | Docker security audit |

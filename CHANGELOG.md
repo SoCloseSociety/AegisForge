@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **The pressure regulator runs on macOS and Windows** (`macmon_core/pressure_host.py`), with the same rules: work started by a coding agent gets a lower priority, the biggest group is suspended while the system reports a memory shortage (2 minutes at most) and then goes on. What is suspended is written down first, so a crash still ends in a resume. Tried on a real Mac; on Windows by the automatic tests only.
+- `aegis pressure --install` starts it now and at every login on the three systems, `--uninstall` stops it and resumes everything.
+
+### Fixed
+- Windows: an action refused by the local page could lose its answer.
+
 ## [1.7.0] - 2026-12-29
 
 ### Added -- your phone, set up properly
