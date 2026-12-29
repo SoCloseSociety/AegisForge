@@ -1,129 +1,314 @@
 package co.soclose.aegisforge;
 
-import android.app.Activity;
-import android.app.AlertDialog;
-import android.app.TimePickerDialog;
 import android.content.Intent;
 import android.content.pm.PackageInstaller;
-import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.Settings;
+import android.text.format.DateFormat;
+import android.view.View;
 import android.widget.Button;
-import android.widget.Switch;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.util.Locale;
+import java.util.Date;
+import java.util.List;
+
+import co.soclose.aegisforge.clean.JunkScanner;
+import co.soclose.aegisforge.clean.ScanResult;
 
 /**
- * A plain info screen: what the widget shows and how to place it, a live text
- * snapshot of this phone's health, and a button that refreshes any placed
- * widgets. Extends the framework Activity so the APK keeps zero third-party deps.
+ * Home: a drawing of this phone, part by part. Touch a part to see its figure, its curve
+ * and the page that takes care of it. Below, only what really needs doing.
  */
-public class MainActivity extends Activity {
+public class MainActivity extends BaseActivity {
+
+    private static final int P_BATTERY = 0, P_MEMORY = 1, P_HEALTH = 2, P_STORAGE = 3, P_SETTINGS = 4;
+
+    /** Everything one check found. */
+    private static final class Found {
+        Snapshot s; BatteryInfo b; StorageMap map; List<History.Row> past; List<HealthCheck.Result> all;
+        long junk; int toFix, right, seen, score; boolean files;
+        Health.Level level(HealthCheck.Cat c) {
+            for (HealthCheck.Result r : all) if (r.cat == c) return r.level;
+            return Health.Level.OK;
+        }
+    }
+
+    private TextView answer, when;
+    private LinearLayout pair, phone, inspector, todo;
+    private Button check;
+    private final LinearLayout[] tiles = new LinearLayout[5];
+    private final GlyphView[] glyphs = new GlyphView[5];
+    private final TextView[] values = new TextView[5];
+    private int chosen = -1;
+    private volatile boolean busy, gone;
+    private long checkedAt;
+    private Found found;
+
+    @Override protected int door() { return HOME; }
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        setContentView(R.layout.activity_main);
-        Button refresh = findViewById(R.id.main_refresh);
-        refresh.setOnClickListener(v -> { refreshWidgets(); showSnapshot(); });
-        findViewById(R.id.btn_healthcheck).setOnClickListener(
-                v -> startActivity(new Intent(this, HealthCheckActivity.class)));
-        findViewById(R.id.btn_clean_open).setOnClickListener(
-                v -> startActivity(new Intent(this, CleanerActivity.class)));
-        findViewById(R.id.btn_apps).setOnClickListener(
-                v -> startActivity(new Intent(this, AppsActivity.class)));
-        findViewById(R.id.btn_dupes).setOnClickListener(
-                v -> startActivity(new Intent(this, DuplicatesActivity.class)));
-
-        Switch smart = findViewById(R.id.smart_switch);
-        smart.setChecked(SmartClean.isEnabled(this));
-        smart.setOnCheckedChangeListener((b, on) -> {
-            if (on && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                    && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                    != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 2);
-            }
-            SmartClean.setEnabled(this, on);
-        });
-
-        Button daily = findViewById(R.id.btn_daily);
-        updateDaily(daily);
-        daily.setOnClickListener(v -> chooseDaily(daily));
-
-        // opened from the Smart Cleaning notification -> jump to the cleaner
-        if (getIntent() != null && getIntent().getBooleanExtra("open_cleaner", false)) {
-            startActivity(new Intent(this, CleanerActivity.class));
-        }
-        handleInstallCallback(getIntent());
-        showSnapshot();
+        HistoryJob.arm(this);
+        answer = new Ui(this).body(getString(R.string.checking));
+        answer.setTextSize(16);
+        pair = new LinearLayout(this);
+        startPage(R.string.home_title, answer);
+        phone = ui.column();
+        phone.setBackgroundResource(R.drawable.phone_bg);
+        phone.setPadding(ui.dp(10), ui.dp(12), ui.dp(10), ui.dp(12));
+        phone.addView(tiles(P_BATTERY, P_HEALTH));
+        phone.addView(tiles(P_STORAGE, P_SETTINGS), ui.lp(-1, -2, 8));
+        inspector = ui.card();
+        pair.addView(phone);
+        pair.addView(inspector);
+        page.addView(pair, ui.lp(-1, -2, 16));
+        onWide(false);
+        todo = ui.column();
+        page.addView(todo);
+        check = ui.plain(getString(R.string.check_now), v -> check());
+        page.addView(check, ui.lp(-1, -2, 20));
+        when = ui.text("", 13, R.color.text_2);
+        when.setGravity(android.view.Gravity.CENTER);
+        page.addView(when, ui.lp(-1, -2, 8));
+        inspector.setVisibility(View.INVISIBLE);
+        handle(getIntent());
     }
+
+    /** Folded: the phone, then the detail under it. Unfolded: side by side, if each half
+     *  keeps the width it needs. */
+    @Override protected void onWide(boolean rail) {
+        if (phone == null) return;
+        boolean wide = getResources().getConfiguration().screenWidthDp >= 740;
+        pair.setGravity(android.view.Gravity.TOP);
+        pair.setOrientation(wide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        phone.setLayoutParams(wide ? new LinearLayout.LayoutParams(0, -2, 1f) : ui.lp(-1, -2, 0));
+        LinearLayout.LayoutParams p = wide ? new LinearLayout.LayoutParams(0, -2, 1f) : ui.lp(-1, -2, 12);
+        if (wide) p.setMarginStart(ui.dp(16));
+        inspector.setLayoutParams(p);
+    }
+
+    private LinearLayout tiles(int first, int last) {
+        int[] names = {R.string.cat_battery, R.string.cfg_memory, R.string.part_health, R.string.cfg_storage, R.string.cat_settings};
+        GlyphView.Kind[] kinds = {GlyphView.Kind.BATTERY, GlyphView.Kind.MEMORY, GlyphView.Kind.SHIELD, GlyphView.Kind.BAR, GlyphView.Kind.CHECKS};
+        LinearLayout r = ui.row();
+        for (int i = first; i <= last; i++) {
+            final int k = i;
+            LinearLayout t = ui.column();
+            t.setPadding(ui.dp(9), ui.dp(9), ui.dp(9), ui.dp(9));
+            t.setBackgroundResource(R.drawable.tile_bg);
+            t.addView(one(ui.text(getString(names[i]), 12, R.color.text_2), 10, 13));
+            glyphs[i] = new GlyphView(this, kinds[i]);
+            t.addView(glyphs[i], ui.lp(-1, -2, 8));
+            values[i] = one(ui.strong("--", 17), 12, 18);
+            t.addView(values[i], ui.lp(-1, -2, 8));
+            t.setOnClickListener(v -> choose(k));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1f);
+            if (i > first) p.setMarginStart(ui.dp(8));
+            r.addView(t, p);
+            tiles[i] = t;
+        }
+        return r;
+    }
+
+    /** One line that shrinks rather than being cut. */
+    private TextView one(TextView t, int min, int max) {
+        t.setMaxLines(1);
+        t.setHeight(Math.round((max + 6) * getResources().getDisplayMetrics().scaledDensity));
+        t.setAutoSizeTextTypeUniformWithConfiguration(min, max, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        return t;
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // back from a page that fixed something, or the file access was just given
+        if (found == null || System.currentTimeMillis() - checkedAt > 5_000 || found.files != hasStorageAccess()) check();
+    }
+
+    @Override protected void onDestroy() { gone = true; super.onDestroy(); }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        handleInstallCallback(intent);
+        handle(intent);
     }
 
-    /** The PackageInstaller session (self-update) calls back here. When the system
-     *  needs the user's confirmation it hands us an Intent to launch; on success or
-     *  failure it hands a status to report. */
-    private void handleInstallCallback(Intent intent) {
-        if (intent == null || !"co.soclose.aegisforge.INSTALL_RESULT".equals(intent.getAction())) return;
-        int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, Integer.MIN_VALUE);
-        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-            if (confirm != null) {
-                confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(confirm);
+    private void check() {
+        if (busy) return;
+        busy = true;
+        check.setEnabled(false);
+        when.setText(R.string.checking);
+        final Found f = new Found();
+        f.files = hasStorageAccess();
+        new Thread(() -> {
+            f.s = DeviceStats.read(this);
+            f.b = BatteryReader.read(this);
+            f.past = History.record(this, f.s, f.b);
+            for (Tune.Step t : new TuneStore(this).plan()) {
+                if (t.state == Tune.State.OK) f.right++;
+                if (t.state == Tune.State.FIX) f.toFix++;
             }
-        } else if (status == PackageInstaller.STATUS_SUCCESS) {
-            Toast.makeText(this, "AegisForge updated", Toast.LENGTH_LONG).show();
-        } else if (status != Integer.MIN_VALUE) {
-            String msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
-            Toast.makeText(this, "Update not completed" + (msg != null ? ": " + msg : ""), Toast.LENGTH_LONG).show();
+            f.seen = f.right + f.toFix;
+            f.junk = -1;
+            if (f.files) {
+                f.map = StorageMap.read(this, f.s);
+                ScanResult r = JunkScanner.scan(Environment.getExternalStorageDirectory(), new JunkScanner.Progress() {
+                    public void onDir(String name) { }
+                    public boolean cancelled() { return gone; }
+                });
+                f.junk = r.totalBytes();
+                if (!gone) Styles.junk(this, f.junk);
+            }
+            f.all = HealthCheck.evaluate(f.s, f.b, f.junk, f.toFix);
+            f.score = HealthCheck.score(f.s, f.b, f.junk, f.toFix);
+            runOnUiThread(() -> { if (!gone) show(f); });
+        }, "aegis-check").start();
+    }
+
+    private void show(Found f) {
+        busy = false;
+        found = f;
+        checkedAt = System.currentTimeMillis();
+        check.setEnabled(true);
+        when.setText(getString(R.string.checked_at, DateFormat.getTimeFormat(this).format(new Date(checkedAt))));
+        Health.Level worst = HealthCheck.worst(f.all);
+        answer.setText(worst == Health.Level.OK ? R.string.answer_ok : worst == Health.Level.WARN ? R.string.answer_watch : R.string.answer_bad);
+        answer.setTextColor(getColor(worst == Health.Level.OK ? R.color.mint : worst == Health.Level.WARN ? R.color.amber : R.color.alert));
+
+        double mem = f.s.memAvailRatio(), disk = f.s.storageFreeRatio();
+        glyphs[P_BATTERY].set(Math.max(0, f.b.pct) / 100f, f.level(HealthCheck.Cat.BATTERY), f.b.charging);
+        glyphs[P_MEMORY].set(mem < 0 ? 0 : (float) (1 - mem), Health.memory(f.s), false);
+        glyphs[P_HEALTH].set(f.score / 100f, worst, false);
+        glyphs[P_STORAGE].set(disk < 0 ? 0 : (float) (1 - disk), Health.storage(f.s), false);
+        glyphs[P_SETTINGS].checks(f.right, f.seen);
+        String[] v = {Words.pct(f.b.pct), Words.pct(mem < 0 ? -1 : (int) Math.round(100 * (1 - mem))), f.score + "/100",
+                Words.pct(disk < 0 ? -1 : (int) Math.round(100 * (1 - disk))), f.right + "/" + f.seen};
+        for (int i = 0; i < 5; i++) {
+            values[i].setText(v[i]);
+            tiles[i].setContentDescription(((TextView) tiles[i].getChildAt(0)).getText() + ", " + v[i]);
         }
-    }
-
-    private void updateDaily(Button b) {
-        int h = SmartClean.dailyHour(this);
-        b.setText(h < 0 ? getString(R.string.daily_off)
-                : getString(R.string.daily_at, String.format(Locale.US, "%02d:00", h)));
-    }
-
-    private void chooseDaily(Button b) {
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.daily_title)
-                .setItems(new CharSequence[]{getString(R.string.daily_set), getString(R.string.daily_turn_off)},
-                        (d, which) -> {
-                            if (which == 0) {
-                                int cur = SmartClean.dailyHour(this);
-                                new TimePickerDialog(this, (tp, hour, min) -> {
-                                    SmartClean.setDailyHour(this, hour);
-                                    updateDaily(b);
-                                }, cur < 0 ? 3 : cur, 0, true).show();
-                            } else {
-                                SmartClean.setDailyHour(this, -1);
-                                updateDaily(b);
-                            }
-                        })
-                .show();
-    }
-
-    private void showSnapshot() {
-        Snapshot s = DeviceStats.read(this);
-        StringBuilder sb = new StringBuilder();
-        sb.append("score   ").append(Health.score(s)).append(" / 100   (")
-                .append(Health.verdictText(Health.verdict(s))).append(")\n\n");
-        for (Health.Dim d : Health.dimensions(s)) {
-            sb.append(String.format(Locale.US, "%-9s %s%n", d.label, d.value));
-        }
-        TextView t = findViewById(R.id.main_snapshot);
-        t.setText(sb.toString());
-    }
-
-    private void refreshWidgets() {
+        choose(chosen >= 0 ? chosen : P_BATTERY);
+        todo(f);
         sendBroadcast(new Intent(this, HealthWidget.class).setAction(WidgetRender.ACTION_REFRESH));
+        sendBroadcast(new Intent(this, MetricWidget.class).setAction(WidgetRender.ACTION_REFRESH));
+    }
+
+    private void choose(int k) {
+        if (found == null) return;
+        chosen = k;
+        for (int i = 0; i < 5; i++) {
+            tiles[i].setBackgroundResource(i == k ? R.drawable.tile_on : R.drawable.tile_bg);
+            tiles[i].setSelected(i == k);
+            tiles[i].setPadding(ui.dp(9), ui.dp(9), ui.dp(9), ui.dp(9));
+        }
+        Found f = found;
+        inspector.removeAllViews();
+        inspector.setVisibility(View.VISIBLE);
+        inspector.addView(ui.strong(((TextView) tiles[k].getChildAt(0)).getText(), 16));
+        inspector.addView(ui.strong(values[k].getText(), 38), ui.lp(-1, -2, 2));
+        switch (k) {
+            case P_BATTERY:
+                inspector.addView(ui.body(Words.advice(this, f.b)));
+                curve(f, History.What.LEVEL, R.color.series_1);
+                button(R.string.go_battery, v -> go(BATTERY));
+                break;
+            case P_MEMORY:
+                inspector.addView(ui.body(getString(R.string.speed_line, Health.humanBytes(f.s.memAvailBytes), Health.humanBytes(f.s.memTotalBytes))));
+                curve(f, History.What.MEMORY, R.color.series_5);
+                button(R.string.go_apps, v -> startActivity(new Intent(this, AppsActivity.class)));
+                break;
+            case P_HEALTH:
+                for (HealthCheck.Result r : f.all) {
+                    boolean read = r.cat != HealthCheck.Cat.SPACE || f.files;
+                    LinearLayout l = ui.line(ui.body(cat(r.cat)), read ? ui.pill(Words.pill(this, r.level), r.level) : ui.body("--"));
+                    l.setPadding(0, ui.dp(7), 0, ui.dp(7));
+                    inspector.addView(l);
+                }
+                break;
+            case P_STORAGE:
+                inspector.addView(ui.body(getString(R.string.storage_line, Health.humanBytes(f.s.storageFreeBytes), Health.humanBytes(f.s.storageTotalBytes))));
+                if (f.map != null) {
+                    inspector.addView(new StorageBar(this, f.map), ui.lp(-1, -2, 14));
+                    for (int i = 0; i < StorageMap.N; i++) inspector.addView(legend(i, f.map.bytes[i]));
+                }
+                button(f.files ? R.string.go_clean : R.string.perm_grant, v -> go(CLEAN));
+                break;
+            default:
+                inspector.addView(ui.body(f.toFix == 0 ? getString(R.string.settings_ok)
+                        : getResources().getQuantityString(R.plurals.settings_fix, f.toFix, f.toFix)));
+                button(R.string.go_tune, v -> go(TUNE));
+        }
+    }
+
+    private LinearLayout legend(int i, long bytes) {
+        LinearLayout r = ui.row();
+        View dot = new View(this);
+        android.graphics.drawable.GradientDrawable g = new android.graphics.drawable.GradientDrawable();
+        g.setColor(getColor(StorageMap.COLORS[i]));
+        g.setCornerRadius(ui.dp(3));
+        dot.setBackground(g);
+        r.addView(dot, new LinearLayout.LayoutParams(ui.dp(12), ui.dp(12)));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1f);
+        p.setMarginStart(ui.dp(10));
+        r.addView(ui.line(ui.body(getString(StorageMap.NAMES[i])), ui.text(Health.humanBytes(bytes), 14, R.color.text)), p);
+        r.setPadding(0, ui.dp(9), 0, 0);
+        return r;
+    }
+
+    private void curve(Found f, History.What w, int color) {
+        long now = System.currentTimeMillis(), from = now - 24L * 3600_000L;
+        List<double[]> pts = History.series(f.past, w, from);
+        if (!pts.isEmpty()) from = Math.max(from, (long) pts.get(0)[0]);     // fill the width from the first reading
+        ChartView c = new ChartView(this, true, color);
+        c.set(pts, from, now, 0, 100, "%", 0, getString(R.string.chart_empty));
+        inspector.addView(c, ui.lp(-1, -2, 12));
+    }
+
+    private void button(int text, View.OnClickListener l) { inspector.addView(ui.main(getString(text), l)); }
+
+    private String cat(HealthCheck.Cat c) {
+        return getString(c == HealthCheck.Cat.SPACE ? R.string.cat_space : c == HealthCheck.Cat.SPEED ? R.string.cat_speed
+                : c == HealthCheck.Cat.BATTERY ? R.string.cat_battery : c == HealthCheck.Cat.SETTINGS ? R.string.cat_settings : R.string.cat_security);
+    }
+
+    /** Only what needs a gesture; nothing at all when everything is fine. */
+    private void todo(Found f) {
+        todo.removeAllViews();
+        if (f.toFix > 0) todo.addView(ui.link(R.drawable.nav_tune,
+                getResources().getQuantityString(R.plurals.settings_fix, f.toFix, f.toFix), null, v -> go(TUNE)));
+        if (!f.files) todo.addView(ui.link(R.drawable.nav_clean, getString(R.string.space_no_access), null, v -> go(CLEAN)));
+        else if (f.level(HealthCheck.Cat.SPACE) != Health.Level.OK) todo.addView(ui.link(R.drawable.nav_clean,
+                getString(R.string.space_line, Health.humanBytes(f.junk)), null, v -> go(CLEAN)));
+        if (f.level(HealthCheck.Cat.SECURITY) != Health.Level.OK) todo.addView(ui.link(R.drawable.nav_menu,
+                getString(R.string.lock_off), null, v -> openSettings(Settings.ACTION_SECURITY_SETTINGS)));
+        if (todo.getChildCount() > 0) todo.addView(ui.section(getString(R.string.todo_title)), 0);
+    }
+
+    private void handle(Intent i) {
+        if (i == null) return;
+        if (i.getBooleanExtra("open_cleaner", false)) {     // from the notification
+            i.removeExtra("open_cleaner");
+            go(CLEAN);
+        }
+        installResult(i);
+    }
+
+    /** The self-update session reports here: show Android's own confirmation, or the outcome. */
+    private void installResult(Intent i) {
+        if (!"co.soclose.aegisforge.INSTALL_RESULT".equals(i.getAction())) return;
+        int status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, Integer.MIN_VALUE);
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            Intent confirm = i.getParcelableExtra(Intent.EXTRA_INTENT);
+            if (confirm != null) startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } else if (status == PackageInstaller.STATUS_SUCCESS) {
+            Toast.makeText(this, R.string.upd_done, Toast.LENGTH_LONG).show();
+        } else if (status != Integer.MIN_VALUE) {
+            Toast.makeText(this, R.string.upd_not_done, Toast.LENGTH_LONG).show();
+        }
     }
 }

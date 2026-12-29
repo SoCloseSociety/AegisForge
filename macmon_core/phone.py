@@ -63,7 +63,7 @@ def _adb(args: List[str], timeout: float = 20) -> str:
     if not exe:
         raise PhoneError("adb is not installed (Android platform-tools)")
     try:
-        r = subprocess.run([exe, *args], capture_output=True, text=True,
+        r = subprocess.run([exe, *args], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                            encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired as exc:
         raise PhoneError("the phone did not answer in time") from exc

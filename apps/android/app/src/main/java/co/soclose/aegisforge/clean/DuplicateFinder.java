@@ -58,6 +58,8 @@ public final class DuplicateFinder {
             for (File f : kids) {
                 if (f.isDirectory()) {
                     if (depth == 0 && "android".equals(f.getName().toLowerCase(Locale.US))) continue;
+                    // previews are made again by Android: they belong to the cleaner, not here
+                    if (".thumbnails".equals(f.getName())) continue;
                     if (isSymlink(f)) continue;
                     stack.push(f); depths.push(depth + 1);
                 } else if (f.length() >= MIN_SIZE) {

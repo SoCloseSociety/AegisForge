@@ -71,6 +71,7 @@ public final class SmartClean {
         int h = dailyHour(c);
         if (h >= 0 && h <= 23) scheduleDaily(c, h);
         if (isEnabled(c)) schedule(c);
+        HistoryJob.arm(c);
     }
 
     private static void scheduleDaily(Context c, int hour) {

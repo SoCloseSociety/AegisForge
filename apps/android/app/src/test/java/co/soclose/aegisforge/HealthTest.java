@@ -23,13 +23,13 @@ public class HealthTest {
         Snapshot s = healthy();
         assertEquals(100, Health.score(s));
         assertEquals(Health.Verdict.OK, Health.verdict(s));
-        assertEquals("all clear", Health.subLabel(s));
+        assertEquals(Health.Say.CLEAR, Health.say(s));
     }
 
     @Test public void unknown_dimensions_are_not_penalised() {
         Snapshot s = new Snapshot();   // all sentinels
         assertEquals(100, Health.score(s));  // nothing known -> nothing counted against it
-        assertEquals("all clear", Health.subLabel(s));
+        assertEquals(Health.Say.CLEAR, Health.say(s));
     }
 
     @Test public void low_storage_is_bad_and_drives_the_verdict() {
@@ -38,7 +38,7 @@ public class HealthTest {
         assertEquals(Health.Level.BAD, Health.storage(s));
         assertEquals(70, Health.score(s));            // 100 - 30
         assertEquals(Health.Verdict.WATCH, Health.verdict(s));  // a BAD forces at least WATCH
-        assertEquals("storage almost full", Health.subLabel(s));
+        assertEquals(Health.Say.STORAGE_FULL, Health.say(s));
     }
 
     @Test public void critical_battery_when_not_charging_is_bad() {
@@ -54,7 +54,7 @@ public class HealthTest {
         s.deviceSecure = Boolean.FALSE;
         assertEquals(Health.Level.WARN, Health.lock(s));
         assertEquals(88, Health.score(s));            // 100 - 12
-        assertEquals("no screen lock set", Health.subLabel(s));
+        assertEquals(Health.Say.NO_LOCK, Health.say(s));
     }
 
     @Test public void offline_is_a_warning_not_a_failure() {
@@ -74,14 +74,23 @@ public class HealthTest {
         assertEquals(Health.Verdict.RISK, Health.verdict(s));
     }
 
+    @org.junit.Before public void english() { java.util.Locale.setDefault(java.util.Locale.US); }
+
+    @Test public void sizes_follow_the_language() {
+        java.util.Locale.setDefault(java.util.Locale.FRANCE);
+        assertEquals("1,5 Go", Health.humanBytes(3L << 29));
+        java.util.Locale.setDefault(java.util.Locale.US);
+        assertEquals("1.5 GB", Health.humanBytes(3L << 29));
+    }
+
     @Test public void human_bytes_reads_sensibly() {
-        assertEquals("n/a", Health.humanBytes(-1));
+        assertEquals("--", Health.humanBytes(-1));
         assertTrue(Health.humanBytes(64L << 30).endsWith("GB"));
         assertTrue(Health.humanBytes(512L << 20).endsWith("MB"));
     }
 
     @Test public void pct_rounds() {
         assertEquals("50%", Health.pct(0.5));
-        assertEquals("n/a", Health.pct(-1));
+        assertEquals("--", Health.pct(-1));
     }
 }

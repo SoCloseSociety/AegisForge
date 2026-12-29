@@ -32,7 +32,7 @@
                 android:maxLines="1"
                 android:textAllCaps="true"
                 android:textColor="@color/text_2"
-                android:textSize="10sp" />
+                android:textSize="12sp" />
 
             <TextView
                 android:id="@+id/wg_verdict"
@@ -47,7 +47,7 @@
                 android:paddingEnd="8dp"
                 android:paddingBottom="2dp"
                 android:textColor="@color/text"
-                android:textSize="10sp" />
+                android:textSize="12sp" />
         </LinearLayout>
 
         <TextView
@@ -70,7 +70,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:textColor="@color/text_2"
-            android:textSize="11sp" />
+            android:textSize="12sp" />
 
         <LinearLayout
             android:id="@+id/wg_lines"
@@ -87,6 +87,6 @@
             android:fontFamily="monospace"
             android:maxLines="1"
             android:textColor="@color/text_2"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
     </LinearLayout>
 </FrameLayout>

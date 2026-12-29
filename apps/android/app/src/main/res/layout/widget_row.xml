@@ -21,7 +21,7 @@
         android:fontFamily="monospace"
         android:maxLines="1"
         android:textColor="@color/text_2"
-        android:textSize="11sp" />
+        android:textSize="12sp" />
 
     <TextView
         android:id="@+id/row_value"
@@ -32,5 +32,5 @@
         android:fontFamily="monospace"
         android:maxLines="1"
         android:textColor="@color/text"
-        android:textSize="11sp" />
+        android:textSize="12sp" />
 </LinearLayout>

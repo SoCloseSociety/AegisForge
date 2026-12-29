@@ -8,7 +8,7 @@ build-backend = "hatchling.build"
 # [project.scripts]). The import package stays `macmon_core` and the entry
 # module stays `macmon.py` on purpose: zero import breakage.
 name = "aegisforge"
-version = "1.6.0"
+version = "1.7.0"
 description = "Mac Developer Monitor + System Cleaner CLI -- live dashboard, dev garbage collector, security audit, 100% local"
 readme = "README.md"
 license = "MIT"

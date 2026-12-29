@@ -9,7 +9,6 @@ import android.text.format.DateFormat;
 import android.widget.RemoteViews;
 
 import java.util.Date;
-import java.util.List;
 
 /**
  * Turns a {@link Snapshot} into the card the launcher draws: the right S / M / L
@@ -50,14 +49,16 @@ public final class WidgetRender {
         Health.Level level;
         boolean isHealth = metric == Styles.Metric.HEALTH;
         if (isHealth) {
-            Health.Verdict v = Health.verdict(snap);
+            BatteryInfo bat = BatteryReader.read(ctx);
+            int toFix = Tune.toFix(new TuneStore(ctx).plan());
+            long junk = Styles.junk(ctx);
             title = "AEGISFORGE";
-            value = String.valueOf(Health.score(snap));
-            sub = Health.subLabel(snap);
-            level = v == Health.Verdict.OK ? Health.Level.OK
-                    : v == Health.Verdict.WATCH ? Health.Level.WARN : Health.Level.BAD;
+            value = String.valueOf(HealthCheck.score(snap, bat, junk, toFix));
+            sub = Health.say(snap) == Health.Say.CLEAR && toFix > 0
+                    ? ctx.getResources().getQuantityString(R.plurals.settings_fix, toFix, toFix) : Words.say(ctx, snap);
+            level = HealthCheck.worst(HealthCheck.evaluate(snap, bat, junk, toFix));
         } else {
-            Metric m = metricView(snap, metric);
+            Metric m = metricView(ctx, snap, metric);
             title = m.label; value = m.big; sub = m.detail; level = m.level;
         }
 
@@ -69,7 +70,7 @@ public final class WidgetRender {
         rv.setTextColor(R.id.wg_sub, pal.text2);
 
         // verdict pill: solid level colour with a dark ink (reads on dark and light cards)
-        rv.setTextViewText(R.id.wg_verdict, pillText(level));
+        rv.setTextViewText(R.id.wg_verdict, Words.pill(ctx, level));
         int pill, ink;
         switch (level) {
             case OK:   pill = R.drawable.pill_ok;   ink = R.color.mint_ink;  break;
@@ -83,14 +84,14 @@ public final class WidgetRender {
         rv.removeAllViews(R.id.wg_lines);
         int maxRows = (isHealth && size != Size.S) ? (size == Size.M ? 3 : 5) : 0;
         if (maxRows > 0) {
-            List<Health.Dim> dims = Health.dimensions(snap);
-            int n = Math.min(maxRows, dims.size());
+            Styles.Metric[] order = {Styles.Metric.BATTERY, Styles.Metric.STORAGE, Styles.Metric.MEMORY, Styles.Metric.NETWORK};
+            int n = Math.min(maxRows, order.length);
             for (int i = 0; i < n; i++) {
-                Health.Dim d = dims.get(i);
+                Metric d = metricView(ctx, snap, order[i]);
                 RemoteViews row = new RemoteViews(ctx.getPackageName(), R.layout.widget_row);
                 row.setTextViewText(R.id.row_label, d.label);
                 row.setTextColor(R.id.row_label, pal.text2);
-                row.setTextViewText(R.id.row_value, d.value);
+                row.setTextViewText(R.id.row_value, d.big);
                 // on the light style, dim status colours fail contrast -> use the text colour
                 row.setTextColor(R.id.row_value, pal.light ? pal.text : ctx.getColor(levelColor(d.level)));
                 rv.addView(R.id.wg_lines, row);
@@ -98,7 +99,7 @@ public final class WidgetRender {
         }
 
         rv.setTextViewText(R.id.wg_footer,
-                "updated " + DateFormat.getTimeFormat(ctx).format(new Date(snap.takenAtMillis)));
+                ctx.getString(R.string.wg_updated, DateFormat.getTimeFormat(ctx).format(new Date(snap.takenAtMillis))));
         rv.setTextColor(R.id.wg_footer, pal.text2);
 
         Intent intent = new Intent(ctx, provider).setAction(ACTION_REFRESH);
@@ -118,35 +119,23 @@ public final class WidgetRender {
         }
     }
 
-    static Metric metricView(Snapshot s, Styles.Metric m) {
+    static Metric metricView(Context c, Snapshot s, Styles.Metric m) {
         switch (m) {
             case BATTERY:
-                return new Metric("BATTERY",
-                        s.batteryPct < 0 ? "n/a" : s.batteryPct + "%",
-                        s.batteryPct < 0 ? "" : (s.charging ? "charging" : "on battery"),
-                        Health.battery(s));
+                return new Metric(c.getString(R.string.cat_battery), Words.pct(s.batteryPct),
+                        s.batteryPct < 0 ? "" : c.getString(s.charging ? R.string.bat_charging : R.string.bat_on), Health.battery(s));
             case STORAGE:
-                return new Metric("STORAGE",
-                        Health.humanBytes(s.storageFreeBytes),
-                        s.storageTotalBytes < 0 ? "" : Health.humanBytes(s.storageTotalBytes) + " total",
-                        Health.storage(s));
+                return new Metric(c.getString(R.string.cfg_storage), Health.humanBytes(s.storageFreeBytes),
+                        s.storageTotalBytes < 0 ? "" : c.getString(R.string.wg_free_of, Health.humanBytes(s.storageTotalBytes)), Health.storage(s));
             case MEMORY:
-                return new Metric("MEMORY",
-                        s.memAvailRatio() < 0 ? "n/a" : Health.pct(s.memAvailRatio()),
-                        s.memTotalBytes < 0 ? ""
-                                : "free, " + Health.humanBytes(s.memAvailBytes) + " of " + Health.humanBytes(s.memTotalBytes),
-                        Health.memory(s));
+                return new Metric(c.getString(R.string.cfg_memory), s.memAvailRatio() < 0 ? "--" : Words.pct((int) Math.round(100 * (1 - s.memAvailRatio()))),
+                        s.memTotalBytes < 0 ? "" : c.getString(R.string.wg_used_of, Health.humanBytes(s.memTotalBytes)), Health.memory(s));
             case NETWORK:
-                return new Metric("NETWORK", s.netType,
-                        "Offline".equals(s.netType) ? "no connection" : "connected",
-                        Health.network(s));
+                return new Metric(c.getString(R.string.cfg_network), Words.net(c, s.netType),
+                        "Unknown".equals(s.netType) ? "" : c.getString("Offline".equals(s.netType) ? R.string.net_none : R.string.net_yes), Health.network(s));
             default:
-                return new Metric("AEGISFORGE", String.valueOf(Health.score(s)), Health.subLabel(s), Health.Level.OK);
+                return new Metric("AEGISFORGE", String.valueOf(Health.score(s)), Words.say(c, s), Health.Level.OK);
         }
-    }
-
-    private static String pillText(Health.Level l) {
-        return l == Health.Level.OK ? "OK" : l == Health.Level.WARN ? "WATCH" : "RISK";
     }
 
     private static int levelColor(Health.Level l) {

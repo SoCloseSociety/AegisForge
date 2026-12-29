@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-29
+
+### Added -- your phone, set up properly
+- **`aegis phone`** (`macmon_core/phone.py`): battery and settings of an Android phone over USB or Wi-Fi debugging. It shows a plan (what each setting is, what it should be, why) and changes nothing without `--apply`. Each change is read again, so a phone that keeps its own value is never reported as done; `--undo` puts every original value back. Matters of taste are listed apart and need `--with ID`.
+- **Android app 0.10.0**, redesigned: a drawing of the phone you can touch part by part, battery level and temperature over 24 hours or 7 days, what fills the storage, previews of the files before cleaning, a settings page that shares its list with `aegis phone`, live widget previews, French and English, and a layout for unfolded screens.
+
 ### Added -- a crowded Linux workstation stays usable
 - **`aegis pressure --watch`** (`macmon_core/pressure.py`): every 5 seconds, heavy work started by coding agents (or already at nice 10+) moves to a low-weight group, and the biggest group is paused while the machine stalls on memory (2 minutes at most, the oldest group always runs). It starts the machine's own clean-up unit when memory gets short (`--relief`) and says what it did in a notification. It frees an application blocked by its own crash reporter (every window of an editor hung after its graphics process crashed). It ends nothing else; `--undo` resumes everything. The guard only knew a few indexers and did nothing on a machine at load 90 with a full swap.
 - `packaging/linux/`: the user service, and `desktop-first.sh`, which puts the display server and the session ahead of everything else.
@@ -302,7 +308,8 @@ A Fable adversarial audit of the app, verified on real Windows (Python 3.14) and
 ### Added
 - Initial public release: a terminal-native macOS system monitor and cleaner -- 30 commands including a live TUI dashboard, process manager, system cleaner, dev garbage collector, security scanner, Docker manager, disk analyzer, duplicate finder, and an autopilot daemon. 100% local, zero telemetry, MIT licensed.
 
-[Unreleased]: https://github.com/SoCloseSociety/AegisForge/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/SoCloseSociety/AegisForge/compare/v1.7.0...HEAD
+[1.7.0]: https://github.com/SoCloseSociety/AegisForge/compare/v1.6.0...v1.7.0
 [1.6.0]: https://github.com/SoCloseSociety/AegisForge/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/SoCloseSociety/AegisForge/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/SoCloseSociety/AegisForge/compare/v1.4.0...v1.5.0

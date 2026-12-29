@@ -36,6 +36,11 @@ public final class Styles {
         catch (Exception e) { return Metric.HEALTH; }
     }
 
+    /** The last weight of old files found: the widget gives the same mark as the app
+     *  without scanning the phone again. -1 = never scanned. */
+    static void junk(Context c, long bytes) { prefs(c).edit().putLong("junk", bytes).apply(); }
+    static long junk(Context c) { return prefs(c).getLong("junk", -1); }
+
     public static void clear(Context c, int id) {
         prefs(c).edit().remove("style_" + id).remove("metric_" + id).apply();
     }

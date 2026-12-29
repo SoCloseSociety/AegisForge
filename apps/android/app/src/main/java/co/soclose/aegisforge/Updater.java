@@ -159,4 +159,9 @@ public final class Updater {
         c.setRequestProperty("User-Agent", "AegisForge-Updater");
         return c;
     }
+
+    static String versionName(android.content.Context c) {
+        try { return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName; }
+        catch (Exception e) { return "--"; }
+    }
 }

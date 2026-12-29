@@ -1,12 +1,7 @@
 package co.soclose.aegisforge;
 
-import android.app.Activity;
-import android.graphics.Typeface;
 import android.os.Bundle;
-import android.view.ViewGroup;
 import android.widget.Button;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -18,70 +13,28 @@ import java.io.File;
  * the system installer. This is the ONLY place the app touches the network, and
  * only when the user taps Check.
  */
-public class UpdaterActivity extends Activity {
+public class UpdaterActivity extends BaseActivity {
 
     private Button check, action;
-    private TextView status, note;
+    private TextView status;
     private volatile boolean busy = false, cancelled = false;
     private Updater.Info pending;
+
+    @Override protected int door() { return MENU; }
+    @Override protected boolean subPage() { return true; }
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(getColor(R.color.ground));
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(24), dp(24), dp(24), dp(24));
-        scroll.addView(col);
-
-        TextView t = new TextView(this);
-        t.setText(getString(R.string.upd_title)); t.setAllCaps(true);
-        t.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        t.setTextColor(getColor(R.color.text)); t.setTextSize(22f); t.setLetterSpacing(0.06f);
-        col.addView(t);
-
-        TextView installed = new TextView(this);
-        installed.setText("Installed: v" + versionName());
-        installed.setTextColor(getColor(R.color.mint)); installed.setTextSize(13f);
-        installed.setPadding(0, dp(4), 0, dp(16));
-        col.addView(installed);
-
-        check = new Button(this);
-        check.setText(getString(R.string.upd_check)); check.setAllCaps(false);
-        check.setTypeface(null, Typeface.BOLD);
-        check.setBackgroundTintList(getColorStateList(R.color.mint));
-        check.setTextColor(getColor(R.color.mint_ink));
-        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
-        check.setLayoutParams(cp);
-        check.setOnClickListener(v -> check());
-        col.addView(check);
-
-        status = new TextView(this);
-        status.setTextColor(getColor(R.color.text)); status.setTextSize(14f);
-        status.setPadding(0, dp(16), 0, 0);
-        col.addView(status);
-
-        action = new Button(this);
-        action.setAllCaps(false); action.setTypeface(null, Typeface.BOLD);
-        action.setBackgroundTintList(getColorStateList(R.color.mint));
-        action.setTextColor(getColor(R.color.mint_ink));
-        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
-        ap.topMargin = dp(12);
-        action.setLayoutParams(ap);
+        startPage(R.string.upd_title, new Ui(this).body(getString(R.string.upd_installed, Updater.versionName(this))));
+        check = ui.main(getString(R.string.upd_check), v -> check());
+        page.addView(check);
+        status = ui.text("", 16, R.color.text);
+        page.addView(status, ui.lp(-1, -2, 16));
+        action = ui.main("", v -> downloadAndInstall());
         action.setVisibility(android.view.View.GONE);
-        action.setOnClickListener(v -> downloadAndInstall());
-        col.addView(action);
-
-        note = new TextView(this);
-        note.setText(getString(R.string.upd_note));
-        note.setTextColor(getColor(R.color.text_2)); note.setTextSize(11f);
-        note.setLineSpacing(0, 1.25f); note.setPadding(0, dp(24), 0, 0);
-        col.addView(note);
-
-        setContentView(scroll);
+        page.addView(action);
+        page.addView(ui.body(getString(R.string.upd_note)), ui.lp(-1, -2, 24));
     }
 
     @Override protected void onDestroy() { cancelled = true; super.onDestroy(); }
@@ -100,7 +53,7 @@ public class UpdaterActivity extends Activity {
                     busy = false; check.setEnabled(true);
                     if (Updater.isNewer(info.versionCode, installed)) {
                         pending = info;
-                        status.setText("Update available: v" + info.versionName);
+                        status.setText(getString(R.string.upd_available, info.versionName));
                         action.setText(getString(R.string.upd_install));
                         action.setVisibility(android.view.View.VISIBLE);
                     } else {
@@ -130,7 +83,7 @@ public class UpdaterActivity extends Activity {
                     long now = System.currentTimeMillis();
                     if (now - last > 150) {
                         last = now;
-                        runOnUiThread(() -> status.setText("Downloading: " + Health.humanBytes(got)
+                        runOnUiThread(() -> status.setText(getString(R.string.upd_downloading) + " " + Health.humanBytes(got)
                                 + (total > 0 ? " / " + Health.humanBytes(total) : "")));
                     }
                 }
@@ -147,15 +100,8 @@ public class UpdaterActivity extends Activity {
                 busy = false; action.setEnabled(true);
                 status.setText(getString(R.string.upd_installing));
                 try { Updater.install(this, apk); }
-                catch (Exception e) { Toast.makeText(this, "Install failed", Toast.LENGTH_LONG).show(); }
+                catch (Exception e) { Toast.makeText(this, R.string.upd_not_done, Toast.LENGTH_LONG).show(); }
             });
         }, "aegis-upddl").start();
     }
-
-    private String versionName() {
-        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
-        catch (Exception e) { return "?"; }
-    }
-
-    private int dp(int d) { return (int) (d * getResources().getDisplayMetrics().density); }
 }

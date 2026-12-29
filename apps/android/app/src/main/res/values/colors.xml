@@ -5,18 +5,18 @@
      rose for alert. Each verdict colour has a dark ink for text drawn on it
      (measured AA). No fleet code is copied; these are the documented hex values. -->
 <resources>
-    <color name="ground">#0B0F14</color>
-    <color name="ground_2">#10161D</color>
-    <color name="surface">#151C25</color>
-    <color name="line">#263241</color>
-    <color name="text">#EEF3F8</color>
-    <color name="text_2">#9FB0C2</color>
+    <color name="ground">#05070A</color>
+    <color name="ground_2">#0A0D10</color>
+    <color name="surface">#0E1318</color>
+    <color name="line">#1C242C</color>
+    <color name="text">#E9EEF2</color>
+    <color name="text_2">#97A6B2</color>
 
     <color name="mint">#34E5A0</color>
     <color name="mint_ink">#04221A</color>
     <color name="amber">#E8B13A</color>
     <color name="amber_ink">#2A1E05</color>
-    <color name="alert">#FB7185</color>
+    <color name="alert">#FF5E5E</color>
     <color name="alert_ink">#2B0A10</color>
 
     <!-- veil over an illustration: ground at 65% top to 85% bottom, keeps text
@@ -35,4 +35,20 @@
          hairline at 20%. Lunar text stays light and keeps AA over any wallpaper. -->
     <color name="verre_fond">#B80B0F14</color>
     <color name="verre_ligne">#33FFFFFF</color>
+
+    <!-- app screens: the fleet foundation (SOCLE.md). Mint means "good", never a button. -->
+    <color name="raised">#121922</color>
+    <color name="info">#45C9E6</color>
+    <color name="main_btn">#E9EEF2</color>
+    <color name="main_btn_ink">#0A0D10</color>
+    <color name="thread">#FF7A1A</color>
+
+    <!-- what fills the storage: fixed order, checked for colour-blind readers on "surface" -->
+    <color name="series_1">#338CED</color>
+    <color name="series_2">#E76624</color>
+    <color name="series_3">#00A888</color>
+    <color name="series_4">#D28E05</color>
+    <color name="series_5">#E24D8B</color>
+    <color name="track">#1D2732</color>
+    <color name="fill">#9FB0C0</color>
 </resources>

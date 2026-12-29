@@ -4,70 +4,59 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The unified Health Check: one scan folded into CCleaner-style categories
- * (Space / Speed / Security), each with a level and a one-line verdict. Pure
- * logic (reuses Health + Snapshot), so it is unit-tested off-device. Honest:
- * only categories Android actually lets an app assess, never a fake "privacy
- * scan" it cannot perform.
+ * One check folded into five answers: space, speed, battery, settings, security.
+ * Pure logic, unit-tested off-device. Only what Android really lets an app assess;
+ * the words are in the screens.
  */
 public final class HealthCheck {
     private HealthCheck() {}
 
-    public enum Cat { SPACE, SPEED, SECURITY }
+    public enum Cat { SPACE, SPEED, BATTERY, SETTINGS, SECURITY }
 
     public static final class Result {
         public final Cat cat;
-        public final String title, detail;
         public final Health.Level level;
-        Result(Cat cat, String title, String detail, Health.Level level) {
-            this.cat = cat; this.title = title; this.detail = detail; this.level = level;
-        }
+        Result(Cat cat, Health.Level level) { this.cat = cat; this.level = level; }
     }
 
-    static final long JUNK_WARN = 20L * 1024 * 1024;
-    static final long JUNK_BAD = 200L * 1024 * 1024;
+    /** Old files are never urgent: they are worth a word, not an alarm. */
+    static final long JUNK_WARN = 100L * 1024 * 1024;
 
     public static Health.Level spaceLevel(long junkBytes) {
-        if (junkBytes >= JUNK_BAD) return Health.Level.BAD;
-        if (junkBytes >= JUNK_WARN) return Health.Level.WARN;
-        return Health.Level.OK;
+        return junkBytes >= JUNK_WARN ? Health.Level.WARN : Health.Level.OK;
     }
 
-    /** Speed = the worst of the device-pressure dimensions. */
+    /** Room left for files and room left in memory: what makes a phone slow. */
     public static Health.Level speedLevel(Snapshot s) {
-        return worst(Health.memory(s), worst(Health.storage(s), Health.battery(s)));
+        return worst(Health.memory(s), Health.storage(s));
     }
 
-    public static List<Result> evaluate(Snapshot s, long junkBytes, int junkCount) {
+    /** junkBytes -1 = not scanned: counted neither for nor against. */
+    public static List<Result> evaluate(Snapshot s, BatteryInfo b, long junkBytes, int toFix) {
         List<Result> out = new ArrayList<>();
-
-        Health.Level space = spaceLevel(junkBytes);
-        out.add(new Result(Cat.SPACE, "SPACE",
-                junkCount == 0 ? "No junk found" : Health.humanBytes(junkBytes) + " of junk (" + junkCount + " items)",
-                space));
-
-        Health.Level speed = speedLevel(s);
-        out.add(new Result(Cat.SPEED, "SPEED", speedDetail(s, speed), speed));
-
-        Health.Level sec = Health.lock(s);
-        out.add(new Result(Cat.SECURITY, "SECURITY",
-                s.deviceSecure == null ? "Screen lock: unknown"
-                        : (s.deviceSecure ? "Screen lock is set" : "No screen lock set"),
-                sec));
+        out.add(new Result(Cat.SPACE, spaceLevel(junkBytes)));
+        out.add(new Result(Cat.SPEED, speedLevel(s)));
+        out.add(new Result(Cat.BATTERY, worst(Health.battery(s), b.level())));
+        out.add(new Result(Cat.SETTINGS, toFix > 0 ? Health.Level.WARN : Health.Level.OK));
+        out.add(new Result(Cat.SECURITY, Health.lock(s)));
         return out;
     }
 
-    private static String speedDetail(Snapshot s, Health.Level level) {
-        if (level == Health.Level.OK) return "Memory and storage are healthy";
-        if (Health.storage(s) != Health.Level.OK) return "Storage is running low";
-        if (Health.memory(s) != Health.Level.OK) return "Memory is under pressure";
-        if (Health.battery(s) != Health.Level.OK) return "Battery is low";
-        return "Needs attention";
+    public static int score(Snapshot s, BatteryInfo b, long junkBytes, int toFix) {
+        int score = Health.score(s);
+        score -= spaceLevel(junkBytes) == Health.Level.WARN ? 8 : 0;
+        score -= b.level() == Health.Level.BAD ? 20 : b.level() == Health.Level.WARN ? 8 : 0;
+        score -= Math.min(12, 4 * toFix);
+        return Math.max(0, score);
     }
 
-    private static Health.Level worst(Health.Level a, Health.Level b) {
-        if (a == Health.Level.BAD || b == Health.Level.BAD) return Health.Level.BAD;
-        if (a == Health.Level.WARN || b == Health.Level.WARN) return Health.Level.WARN;
-        return Health.Level.OK;
+    public static Health.Level worst(List<Result> all) {
+        Health.Level w = Health.Level.OK;
+        for (Result r : all) w = worst(w, r.level);
+        return w;
+    }
+
+    static Health.Level worst(Health.Level a, Health.Level b) {
+        return a.ordinal() >= b.ordinal() ? a : b;
     }
 }

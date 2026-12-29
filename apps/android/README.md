@@ -1,48 +1,48 @@
 # AegisForge for Android
 
-A home-screen **widget** that shows this phone's own health -- battery, storage,
-memory, network and screen-lock state -- in the Sentinel House "Lunar" look. It is
-the mobile companion to the AegisForge (`aegis`, formerly `macmon`) system monitor.
+This phone's health, its battery, its settings and its storage, in one app and on the
+home screen. The mobile companion to the AegisForge (`aegis`) system monitor.
 
-- **On-device only.** No account, no server, no network call, no tracking. Every
-  number is read from the phone itself. The one permission (`ACCESS_NETWORK_STATE`)
-  is "normal" and reports only the connection *type* (Wi-Fi / Cellular / ...).
-- **Honest.** An unknown metric shows `n/a` and is never scored as a failure.
+- **On-device only.** No account, no server, no tracking. The network is used only when you
+  look for an update.
+- **Honest.** What the phone does not say is shown as `--`, never as a made-up number, and a
+  curve is never drawn across a period without readings.
 - **Zero third-party runtime dependencies.** The APK is a few hundred KB.
+- **French and English**, folded and unfolded screens, large text.
 
-The design is **re-implemented** from the Sentinel House widget kit's documented
-patterns (tokens, sizes, the RemoteViews allow-list, honest states). No code from
-the (private) Sentinel House repo is copied here.
+## The pages
 
-## What it shows
+- **Home** -- a drawing of the phone. Touch the battery, the memory, the health shield, the
+  storage or the settings to see its figure, its curve or what fills it, and the page that
+  takes care of it. Below, only what needs doing.
+- **Clean** -- old files by kind, with a preview of the biggest ones. Only what Android makes
+  again by itself is ticked for you; an old installer or a `.bak` is yours to decide.
+- **Battery** -- level and temperature over 24 hours or 7 days (one reading every 15
+  minutes, kept 7 days), charge speed, health, what a full charge holds today, and the apps
+  that are never put to sleep.
+- **Settings** -- battery, screen, speed and security settings compared with what they
+  should be, and why. Nothing changes without a tap, each change is read again, and one
+  button puts all the original values back.
+- **Menu** -- apps with their size, duplicates, updates, the automatic watch and live
+  previews of the widgets.
 
-Two widgets, both in the Sentinel House look:
+### What the app may change
 
-- **Health** -- a card with a verdict pill (**OK / WATCH / RISK**), a 0--100 health
-  score, the worst dimension in one line, and -- at medium/large sizes -- a line per
-  dimension, with an `updated HH:MM` footer.
-- **Metric** -- one metric big: **battery**, **storage**, **memory** or **network**.
+| Right | How it is given | What it opens |
+|---|---|---|
+| none | -- | reading, and a button that opens the right Android screen |
+| Modify system settings | a switch in Android's settings | screen timeout, brightness |
+| `WRITE_SECURE_SETTINGS` | once, from a computer: `aegis phone --allow-app` | the other settings of the list |
 
-Three sizes: small (2x2), medium (4x2), large (4x3+). Tap a card to refresh now.
+The list is data: `app/src/main/assets/phone_settings.json`, the same file as the desktop
+`aegis phone` command (a test keeps them identical).
 
-When you place a widget you pick a **style** -- **Lunar** (dark, the default),
-**Soft** (light), **Glass** (translucent over the wallpaper) -- and, for a metric
-widget, which metric. The style colours apply to every element, not just the
-background.
+## The widgets
 
-## Health Check (the one-tap dashboard)
+- **Health** -- the same mark as the app, the worst point in one line and a few figures.
+- **One figure** -- battery, storage, memory or network, big.
 
-The home screen leads with **Health Check**: one scan that folds everything into
-three CCleaner-style cards with an overall score.
-
-- **Space** -- how much junk is cleanable, with a Clean action.
-- **Speed** -- device memory / storage / battery pressure (informational; the OS
-  manages memory, so there is no fake "boost").
-- **Security** -- screen-lock posture, with a Fix action that opens the system
-  security settings.
-
-Each card shows an OK / WATCH / RISK verdict. Only categories Android actually lets
-an app assess are shown; there is no pretend "privacy scan".
+Three sizes, three styles (dark, light, glass). Tap a card to refresh it.
 
 ## Cleaner (CCleaner-class, honest)
 
@@ -133,19 +133,16 @@ the size you want. (Installing on a personal device is the owner's own action.)
 ```
 apps/android/
   settings.gradle  build.gradle  gradle.properties  version.properties  build.sh
-  app/
-    build.gradle  proguard-rules.pro
-    src/main/
-      AndroidManifest.xml
-      java/co/soclose/aegisforge/
-        Snapshot.java      # plain data holder (no Android), unit-testable
-        Health.java        # scoring + verdict + formatting (pure logic)
-        DeviceStats.java   # on-device reads -> Snapshot
-        WidgetRender.java  # Snapshot -> RemoteViews, by size
-        HealthWidget.java  # AppWidgetProvider (update / resize / tap-refresh)
-        MainActivity.java  # info screen + live snapshot + refresh
-      res/ (layout, drawable, xml, values)
-    src/test/java/.../HealthTest.java   # off-device scoring tests
+  app/src/main/
+    assets/phone_settings.json     # the settings list, shared with `aegis phone`
+    java/co/soclose/aegisforge/
+      Snapshot, BatteryInfo, Health, HealthCheck, Tune, History   # pure logic, tested off-device
+      DeviceStats, BatteryReader, TuneStore, StorageMap, Thumbs    # reads and writes on the phone
+      BaseActivity, Ui, GlyphView, ChartView, StorageBar           # the frame and the drawings
+      Main, Cleaner, Battery, Tune, Menu, Apps, Duplicates, Updater (Activity)
+      WidgetRender, HealthWidget, MetricWidget                     # the home-screen widgets
+      clean/                                                       # scan, delete, duplicates, erase
+  app/src/test/                    # off-device tests
 ```
 
 A portability guard in the Python suite (`tests/test_android_widget.py`) checks

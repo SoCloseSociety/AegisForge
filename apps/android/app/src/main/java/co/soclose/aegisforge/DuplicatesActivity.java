@@ -1,15 +1,10 @@
 package co.soclose.aegisforge;
 
-import android.app.Activity;
-import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Environment;
-import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -26,50 +21,35 @@ import co.soclose.aegisforge.clean.DuplicateFinder;
  * which re-validates each path). Needs All Files Access (grant it on the Cleaner
  * screen).
  */
-public class DuplicatesActivity extends Activity {
+public class DuplicatesActivity extends BaseActivity {
 
-    private LinearLayout col, list;
+    private LinearLayout list;
+    private int shown = 30;
     private Button scan;
     private TextView status;
     private volatile boolean cancelled = false, busy = false;
 
+    @Override protected int door() { return MENU; }
+    @Override protected boolean subPage() { return true; }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setBackgroundColor(getColor(R.color.ground));
-        col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(dp(24), dp(24), dp(24), dp(24));
-        scroll.addView(col);
+        startPage(R.string.dupes_title, new Ui(this).body(getString(R.string.dupes_tag)));
+        scan = ui.main("", v -> { if (hasStorageAccess()) find(); else { go(CLEAN); } });
+        page.addView(scan);
+        status = ui.body("");
+        status.setMaxLines(2);
+        status.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        page.addView(status, ui.lp(-1, -2, 12));
+        list = ui.column();
+        page.addView(list);
+    }
 
-        TextView t = new TextView(this);
-        t.setText(getString(R.string.dupes_title)); t.setAllCaps(true);
-        t.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        t.setTextColor(getColor(R.color.text)); t.setTextSize(22f); t.setLetterSpacing(0.06f);
-        col.addView(t);
-        TextView tg = new TextView(this);
-        tg.setText(getString(R.string.dupes_tag)); tg.setTextColor(getColor(R.color.mint));
-        tg.setTextSize(13f); tg.setPadding(0, dp(4), 0, dp(20));
-        col.addView(tg);
-
-        scan = new Button(this);
-        scan.setText(getString(R.string.btn_find_dupes)); scan.setAllCaps(false);
-        scan.setBackgroundTintList(getColorStateList(R.color.mint));
-        scan.setTextColor(getColor(R.color.mint_ink)); scan.setTypeface(null, Typeface.BOLD);
-        scan.setOnClickListener(v -> find());
-        col.addView(scan);
-
-        status = new TextView(this);
-        status.setTextColor(getColor(R.color.text_2)); status.setTextSize(12f);
-        status.setTypeface(Typeface.MONOSPACE); status.setPadding(0, dp(12), 0, 0);
-        col.addView(status);
-
-        list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        col.addView(list);
-
-        setContentView(scroll);
+    @Override
+    protected void onResume() {
+        super.onResume();
+        scan.setText(hasStorageAccess() ? R.string.btn_find_dupes : R.string.perm_grant);
     }
 
     @Override protected void onDestroy() { cancelled = true; super.onDestroy(); }
@@ -79,18 +59,18 @@ public class DuplicatesActivity extends Activity {
         busy = true; cancelled = false;
         list.removeAllViews();
         scan.setEnabled(false);
-        status.setText(getString(R.string.scanning) + "...");
+        status.setText(getString(R.string.scanning));
         final File root = Environment.getExternalStorageDirectory();
         new Thread(() -> {
             List<DuplicateFinder.Group> groups = DuplicateFinder.find(root, new DuplicateFinder.Progress() {
                 long last = 0;
                 public void onFile(String name) {
                     long now = System.currentTimeMillis();
-                    if (now - last > 150) { last = now; runOnUiThread(() -> status.setText("Hashing: " + name)); }
+                    if (now - last > 150) { last = now; runOnUiThread(() -> status.setText(getString(R.string.dupes_reading, name))); }
                 }
                 public boolean cancelled() { return cancelled; }
             });
-            runOnUiThread(() -> show(groups, root));
+            runOnUiThread(() -> { if (!cancelled) show(groups, root); });
         }, "aegis-dupes").start();
     }
 
@@ -101,46 +81,38 @@ public class DuplicatesActivity extends Activity {
         if (groups.isEmpty()) { status.setText(getString(R.string.dupes_none)); return; }
         long totalReclaim = 0;
         for (DuplicateFinder.Group g : groups) totalReclaim += g.reclaimable();
-        status.setText(groups.size() + " duplicate group(s), " + Health.humanBytes(totalReclaim) + " reclaimable");
+        status.setText(getString(R.string.dupes_total, Health.humanBytes(totalReclaim)));
 
-        for (DuplicateFinder.Group g : groups) {
-            LinearLayout box = new LinearLayout(this);
-            box.setOrientation(LinearLayout.VERTICAL);
-            box.setPadding(0, dp(12), 0, dp(12));
-
-            TextView head = new TextView(this);
-            head.setText(g.paths.size() + " copies  " + Health.humanBytes(g.size)
-                    + " each  (free " + Health.humanBytes(g.reclaimable()) + ")");
-            head.setTextColor(getColor(R.color.text)); head.setTextSize(13f);
-            head.setTypeface(Typeface.MONOSPACE);
+        int n = Math.min(shown, groups.size());
+        for (DuplicateFinder.Group g : groups.subList(0, n)) {
+            LinearLayout box = ui.card();
+            LinearLayout head = ui.row();
+            head.addView(ui.thumb(g.paths.get(0), 56));
+            TextView name = ui.strong(getString(R.string.dupes_group, g.paths.size(), Health.humanBytes(g.reclaimable())), 16);
+            LinearLayout.LayoutParams rest = new LinearLayout.LayoutParams(0, -2, 1f);
+            rest.setMarginStart(ui.dp(12));
+            head.addView(name, rest);
             box.addView(head);
-
             for (String p : g.paths) {
-                TextView path = new TextView(this);
-                path.setText(shorten(p, root));
-                path.setTextColor(getColor(R.color.text_2)); path.setTextSize(11f);
-                path.setMaxLines(1); path.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+                TextView path = ui.text(shorten(p, root), 13, R.color.text_2);
+                path.setPadding(0, ui.dp(6), 0, 0);
                 box.addView(path);
             }
-
-            Button del = new Button(this);
-            del.setText(getString(R.string.btn_del_extras)); del.setAllCaps(false);
-            del.setBackgroundTintList(getColorStateList(R.color.surface));
-            del.setTextColor(getColor(R.color.mint));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.topMargin = dp(6);
-            del.setLayoutParams(lp);
-            del.setOnClickListener(v -> deleteExtras(g, root, box));
-            box.addView(del);
-
-            View sep = new View(this);
-            sep.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
-            sep.setBackgroundColor(getColor(R.color.line));
-            box.addView(sep);
-
+            box.addView(ui.plain(getString(R.string.btn_del_extras), v -> askDelete(g, root, box)));
             list.addView(box);
         }
+        if (n < groups.size()) list.addView(ui.plain(getString(R.string.see_more, groups.size() - n),
+                v -> { shown += 30; show(groups, root); }));
+    }
+
+    private void askDelete(DuplicateFinder.Group g, File root, View box) {
+        int n = g.paths.size() - 1;
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(getResources().getQuantityString(R.plurals.clean_ask, n, n))
+                .setMessage(getString(R.string.dupes_keep, shorten(g.paths.get(0), root)))
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.do_delete, (d, w) -> deleteExtras(g, root, box))
+                .show();
     }
 
     private void deleteExtras(DuplicateFinder.Group g, File root, View box) {
@@ -149,7 +121,7 @@ public class DuplicatesActivity extends Activity {
         new Thread(() -> {
             Cleaner.Outcome o = Cleaner.deleteAll(root, extras);
             runOnUiThread(() -> {
-                Toast.makeText(this, "Freed " + Health.humanBytes(o.freedBytes), Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, getString(R.string.freed, Health.humanBytes(o.freedBytes)), Toast.LENGTH_SHORT).show();
                 box.setVisibility(View.GONE);
             });
         }, "aegis-dupdel").start();
@@ -160,5 +132,4 @@ public class DuplicatesActivity extends Activity {
         return abs.startsWith(r) ? "." + abs.substring(r.length()) : abs;
     }
 
-    private int dp(int d) { return (int) (d * getResources().getDisplayMetrics().density); }
 }

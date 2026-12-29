@@ -1,6 +1,5 @@
 package co.soclose.aegisforge;
 
-import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.net.Uri;
@@ -8,9 +7,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
-import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.LinearLayout;
@@ -32,7 +29,7 @@ import co.soclose.aegisforge.clean.Shredder;
  * scans shared storage only, never another app's sandbox). Also wipes free space.
  * Framework-only: a background thread scans/cleans, the UI thread renders.
  */
-public class CleanerActivity extends Activity {
+public class CleanerActivity extends BaseActivity {
 
     private LinearLayout permBox, scanBox, results;
     private Button btnAnalyze, btnClean, btnWipe;
@@ -42,30 +39,49 @@ public class CleanerActivity extends Activity {
     private final List<ScanResult.Bucket> buckets = new ArrayList<>();
     private volatile boolean cancelled = false;
     private volatile boolean busy = false;
+    private boolean looked;
+
+    @Override protected int door() { return CLEAN; }
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        setContentView(R.layout.activity_cleaner);
-        permBox = findViewById(R.id.perm_box);
-        scanBox = findViewById(R.id.scan_box);
-        results = findViewById(R.id.results);
-        btnAnalyze = findViewById(R.id.btn_analyze);
-        btnClean = findViewById(R.id.btn_clean);
-        btnWipe = findViewById(R.id.btn_wipe);
-        progress = findViewById(R.id.progress);
-        total = findViewById(R.id.total);
+        startPage(R.string.cleaner_title, new Ui(this).body(getString(R.string.cleaner_tag)));
+        permBox = ui.column();
+        TextView why = ui.body(getString(R.string.perm_needed));
+        permBox.addView(why, ui.lp(-1, -2, 16));
+        permBox.addView(ui.main(getString(R.string.perm_grant), v -> requestAccess()));
+        page.addView(permBox);
 
-        findViewById(R.id.btn_grant).setOnClickListener(v -> requestAccess());
-        btnAnalyze.setOnClickListener(v -> analyze());
-        btnClean.setOnClickListener(v -> confirmClean());
-        btnWipe.setOnClickListener(v -> confirmWipe());
+        scanBox = ui.column();
+        btnAnalyze = ui.plain(getString(R.string.btn_analyze), v -> analyze());
+        progress = ui.body("");
+        progress.setMaxLines(1);
+        progress.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        progress.setVisibility(View.GONE);
+        total = ui.strong("", 18);
+        total.setVisibility(View.GONE);
+        results = ui.card();
+        results.setVisibility(View.GONE);
+        btnClean = ui.main(getString(R.string.btn_clean), v -> confirmClean());
+        btnClean.setVisibility(View.GONE);
+        scanBox.addView(btnAnalyze);
+        scanBox.addView(progress, ui.lp(-1, -2, 12));
+        scanBox.addView(total, ui.lp(-1, -2, 16));
+        scanBox.addView(results);
+        scanBox.addView(btnClean);
+        scanBox.addView(ui.section(getString(R.string.btn_wipe)));
+        scanBox.addView(ui.body(getString(R.string.wipe_note)), ui.lp(-1, -2, 6));
+        btnWipe = ui.plain(getString(R.string.wipe_start), v -> confirmWipe());
+        scanBox.addView(btnWipe);
+        page.addView(scanBox);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         gate();
+        if (hasStorageAccess() && !looked) { looked = true; analyze(); }
     }
 
     @Override
@@ -78,14 +94,6 @@ public class CleanerActivity extends Activity {
         boolean ok = hasStorageAccess();
         permBox.setVisibility(ok ? View.GONE : View.VISIBLE);
         scanBox.setVisibility(ok ? View.VISIBLE : View.GONE);
-    }
-
-    private boolean hasStorageAccess() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            return Environment.isExternalStorageManager();
-        }
-        return checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                == android.content.pm.PackageManager.PERMISSION_GRANTED;
     }
 
     private void requestAccess() {
@@ -114,11 +122,12 @@ public class CleanerActivity extends Activity {
         if (busy) return;
         busy = true; cancelled = false;
         results.removeAllViews();
+        results.setVisibility(View.GONE);
         boxes.clear(); buckets.clear();
         total.setVisibility(View.GONE);
         btnClean.setVisibility(View.GONE);
         progress.setVisibility(View.VISIBLE);
-        progress.setText(getString(R.string.scanning) + "...");
+        progress.setText(getString(R.string.scanning));
         btnAnalyze.setEnabled(false);
 
         final File root = Environment.getExternalStorageDirectory();
@@ -129,12 +138,12 @@ public class CleanerActivity extends Activity {
                     long now = System.currentTimeMillis();
                     if (now - last[0] > 120) {
                         last[0] = now;
-                        runOnUiThread(() -> progress.setText(getString(R.string.scanning) + ": " + name));
+                        runOnUiThread(() -> progress.setText(getString(R.string.scanning) + " " + name));
                     }
                 }
                 public boolean cancelled() { return cancelled; }
             });
-            runOnUiThread(() -> showResult(res));
+            runOnUiThread(() -> { if (!cancelled) showResult(res); });
         }, "aegis-scan").start();
     }
 
@@ -153,32 +162,60 @@ public class CleanerActivity extends Activity {
             return;
         }
         for (ScanResult.Bucket b : found) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(0, dp(6), 0, dp(6));
-
             CheckBox cb = new CheckBox(this);
-            cb.setChecked(true);
-            cb.setText(b.category.label + "  (" + b.count() + ")");
+            cb.setChecked(b.category.safe());
+            cb.setText(getString(R.string.junk_line, getString(b.category.label), b.count()));
+            cb.setTextSize(15);
+            cb.setMinHeight(ui.dp(48));
+            cb.setButtonTintList(getColorStateList(R.color.text));
             cb.setTextColor(getColor(R.color.text));
-            cb.setLayoutParams(new LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            TextView size = new TextView(this);
-            size.setText(Health.humanBytes(b.bytes));
-            size.setTextColor(getColor(R.color.text_2));
-            size.setTypeface(android.graphics.Typeface.MONOSPACE);
-
-            row.addView(cb);
-            row.addView(size);
-            results.addView(row);
+            LinearLayout files = ui.column();
+            files.setVisibility(View.GONE);
+            LinearLayout see = ui.row();
+            see.setMinimumHeight(ui.dp(48));
+            see.setPadding(ui.dp(8), 0, 0, 0);
+            see.addView(ui.body(Health.humanBytes(b.bytes)));
+            android.widget.ImageView arrow = ui.icon(R.drawable.ic_chevron, R.color.text_2, 18);
+            arrow.setRotation(90);
+            see.addView(arrow);
+            see.setContentDescription(getString(R.string.see_files, getString(b.category.label)));
+            see.setOnClickListener(v -> {
+                boolean open = files.getVisibility() == View.GONE;
+                if (open && files.getChildCount() == 0) preview(files, b.paths);
+                files.setVisibility(open ? View.VISIBLE : View.GONE);
+                arrow.setRotation(open ? 270 : 90);
+            });
+            results.addView(ui.line(cb, see));
+            results.addView(files);
             boxes.add(cb);
             buckets.add(b);
         }
         total.setVisibility(View.VISIBLE);
-        total.setText("Cleanable: " + Health.humanBytes(res.totalBytes()) + "  (" + res.totalCount() + " items)");
+        results.setVisibility(View.VISIBLE);
+        total.setText(getString(R.string.junk_total, Health.humanBytes(res.totalBytes())));
         btnClean.setVisibility(View.VISIBLE);
+    }
+
+    /** The biggest files of a kind, with a picture when there is one. */
+    private void preview(LinearLayout into, List<String> paths) {
+        List<String> big = new ArrayList<>(paths);
+        java.util.Map<String, Long> size = new java.util.HashMap<>();
+        for (String p : big) size.put(p, new File(p).length());
+        big.sort((x, y) -> Long.compare(size.get(y), size.get(x)));
+        String root = Environment.getExternalStorageDirectory().getAbsolutePath();
+        int n = Math.min(6, big.size());
+        for (String p : big.subList(0, n)) {
+            LinearLayout r = ui.row();
+            r.setPadding(0, ui.dp(4), 0, ui.dp(4));
+            r.addView(ui.thumb(p, 44));
+            TextView name = ui.text(p.startsWith(root + "/") ? p.substring(root.length() + 1) : p, 13, R.color.text_2);
+            LinearLayout.LayoutParams rest = new LinearLayout.LayoutParams(0, -2, 1f);
+            rest.setMarginStart(ui.dp(10));
+            boolean dir = new File(p).isDirectory();
+            r.addView(ui.line(name, dir ? null : ui.text(Health.humanBytes(size.get(p)), 13, R.color.text)), rest);
+            into.addView(r);
+        }
+        if (n < big.size()) into.addView(ui.text(getString(R.string.and_more, big.size() - n), 13, R.color.text_2));
     }
 
     // ---- clean ----
@@ -193,12 +230,12 @@ public class CleanerActivity extends Activity {
 
     private void confirmClean() {
         final List<String> paths = selectedPaths();
-        if (paths.isEmpty()) { toast("Nothing selected"); return; }
+        if (paths.isEmpty()) { toast(getString(R.string.nothing_selected)); return; }
         new AlertDialog.Builder(this)
-                .setTitle("Clean")
-                .setMessage("Delete " + paths.size() + " item(s)? This cannot be undone.")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Clean", (d, w) -> doClean(paths))
+                .setTitle(getResources().getQuantityString(R.plurals.clean_ask, paths.size(), paths.size()))
+                .setMessage(R.string.no_way_back)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.do_delete, (d, w) -> doClean(paths))
                 .show();
     }
 
@@ -212,7 +249,8 @@ public class CleanerActivity extends Activity {
             runOnUiThread(() -> {
                 busy = false;
                 btnClean.setEnabled(true);
-                toast("Freed " + Health.humanBytes(o.freedBytes) + "  (" + o.deleted + " removed, " + o.skipped + " skipped)");
+                toast(getString(R.string.freed, Health.humanBytes(o.freedBytes))
+                        + (o.skipped > 0 ? " " + getString(R.string.freed_skipped, o.skipped) : ""));
                 analyze();  // re-scan to reflect the new state honestly
             });
         }, "aegis-clean").start();
@@ -222,10 +260,10 @@ public class CleanerActivity extends Activity {
 
     private void confirmWipe() {
         new AlertDialog.Builder(this)
-                .setTitle("Wipe free space")
-                .setMessage(getString(R.string.wipe_note) + "\n\nThis can take a while and temporarily fills storage. Continue?")
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Wipe", (d, w) -> doWipe())
+                .setTitle(R.string.btn_wipe)
+                .setMessage(R.string.wipe_ask)
+                .setNegativeButton(R.string.cancel, null)
+                .setPositiveButton(R.string.wipe_start, (d, w) -> doWipe())
                 .show();
     }
 
@@ -234,12 +272,12 @@ public class CleanerActivity extends Activity {
         busy = true; cancelled = false;
         btnWipe.setEnabled(false);
         progress.setVisibility(View.VISIBLE);
-        progress.setText("Wiping free space...");
+        progress.setText(R.string.wiping);
         final File dir = Environment.getExternalStorageDirectory();
         new Thread(() -> {
             long written = Shredder.wipeFreeSpace(dir, 0L, new Shredder.Progress() {
                 public void onBytes(long w) {
-                    runOnUiThread(() -> progress.setText("Wiping free space: " + Health.humanBytes(w)));
+                    runOnUiThread(() -> progress.setText(getString(R.string.wiping) + " " + Health.humanBytes(w)));
                 }
                 public boolean cancelled() { return cancelled; }
             });
@@ -247,14 +285,11 @@ public class CleanerActivity extends Activity {
                 busy = false;
                 btnWipe.setEnabled(true);
                 progress.setVisibility(View.GONE);
-                toast("Wiped " + Health.humanBytes(written) + " of free space");
+                toast(getString(R.string.wiped, Health.humanBytes(written)));
             });
         }, "aegis-wipe").start();
     }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
 
-    private int dp(int d) {
-        return (int) (d * getResources().getDisplayMetrics().density);
-    }
 }

@@ -5,7 +5,7 @@
     <style name="Theme.AegisForge" parent="@android:style/Theme.DeviceDefault.NoActionBar">
         <item name="android:windowBackground">@color/ground</item>
         <item name="android:statusBarColor">@color/ground</item>
-        <item name="android:navigationBarColor">@color/ground</item>
+        <item name="android:navigationBarColor">@color/ground_2</item>
     </style>
 
     <!-- A selectable chip button on the config screen (equal width in its row). -->
