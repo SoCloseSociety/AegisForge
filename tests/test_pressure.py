@@ -353,6 +353,12 @@ def test_start_at_login_files():
     assert "ExecStart='/Dev & Co/python' macmon.py pressure --watch" in ph.service(cmd)
 
 
+def _python():
+    """The interpreter itself: in a Windows venv python.exe only starts another process, which does the work."""
+    import sys
+    return getattr(sys, "_base_executable", None) or sys.executable
+
+
 def _until(true, seconds=20):
     import time
     end = time.time() + seconds
@@ -366,10 +372,9 @@ def _until(true, seconds=20):
 def test_real_processes_can_be_paused_and_resumed(tmp_path):
     """On the machine the tests run on, whatever it is (Linux goes through psutil here as well)."""
     import subprocess
-    import sys
 
     from macmon_core import pressure_host as ph
-    kid = subprocess.Popen([sys.executable, "-c", "while True: pass"])
+    kid = subprocess.Popen([_python(), "-c", "while True: pass"])
     try:
         h = ph.PortableHost(pr.SLICE, groups=tmp_path / "g.json")
         assert kid.pid in h.processes()
@@ -397,7 +402,7 @@ def test_the_whole_regulator_on_real_processes(tmp_path, monkeypatch):
     from macmon_core import pressure_host as ph
     monkeypatch.setattr(pr, "HOT_CORES", 0.0)       # the test machine may be too busy to give a job its core
     burn = "while True: pass"
-    agent = subprocess.Popen([sys.executable, "-c", "import subprocess, sys, time\n"
+    agent = subprocess.Popen([_python(), "-c", "import subprocess, sys, time\n"
                               f"k = [subprocess.Popen([sys.executable, '-c', {burn!r}]) for _ in range(2)]\n"
                               "print(*[p.pid for p in k], flush=True)\ntime.sleep(60)"], stdout=subprocess.PIPE, text=True)
     jobs = [int(x) for x in agent.stdout.readline().split()]
