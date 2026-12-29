@@ -14,6 +14,7 @@ of windows_security, and nothing changes without an explicit request.
 from __future__ import annotations
 
 import ntpath
+import os
 import re
 
 from .linux_system import _find_item
@@ -436,3 +437,93 @@ def browser_cache_dirs(h: Host | None = None, names=None) -> list[tuple[str, str
     fx = ntpath.join(local, "Mozilla\\Firefox\\Profiles")
     cands += [("firefox", ntpath.join(fx, p, c)) for p in h.listdir(fx) for c in ("cache2", "startupCache")]
     return [(b, p) for b, p in cands if (names is None or b in names) and h.exists(p)]
+
+
+# ── what a clean looks at besides caches ─────────────────────────────────
+
+def recycle_bin() -> tuple[int, int]:
+    """(bytes, items) in the Recycle Bin of every drive."""
+    import ctypes
+
+    class Info(ctypes.Structure):
+        _pack_ = 1 if ctypes.sizeof(ctypes.c_void_p) == 4 else 8
+        _fields_ = [("cbSize", ctypes.c_uint32), ("size", ctypes.c_int64), ("items", ctypes.c_int64)]
+    info = Info()
+    info.cbSize = ctypes.sizeof(info)
+    try:
+        if ctypes.windll.shell32.SHQueryRecycleBinW(None, ctypes.byref(info)) != 0:
+            return 0, 0
+    except (AttributeError, OSError):
+        return 0, 0
+    return info.size, info.items
+
+
+def shortcut_target(data: bytes) -> str | None:
+    """The program a .lnk file points to, when it is a plain path on a fixed
+    disk ([MS-SHLLINK]). None for everything else: network, USB, Store
+    applications, Control Panel, installer ("advertised") shortcuts."""
+    import struct
+    try:
+        size, flags = struct.unpack_from("<I", data)[0], struct.unpack_from("<I", data, 20)[0]
+        if size != 0x4C or not flags & 0x2 or flags & 0x1000:     # no LinkInfo, or advertised by an installer
+            return None
+        at = 0x4C
+        if flags & 0x1:
+            at += 2 + struct.unpack_from("<H", data, at)[0]
+        _, header, info, volume, base = struct.unpack_from("<5I", data, at)
+        if not info & 0x1 or struct.unpack_from("<I", data, at + volume + 4)[0] != 3:      # DRIVE_FIXED
+            return None
+        if header >= 0x24:
+            start = at + struct.unpack_from("<I", data, at + 0x1C)[0]
+            end = start
+            while data[end:end + 2] not in (b"\0\0", b"", b"\0"):
+                end += 2
+            path = data[start:end].decode("utf-16-le")
+        else:
+            start = at + base
+            raw = data[start:data.index(b"\0", start)]
+            path = raw.decode("ascii")          # another code page: not guessed
+    except (struct.error, ValueError, IndexError):
+        return None
+    return path if re.match(r"^[A-Za-z]:\\.", path) else None
+
+
+def shortcut_folders(h: Host) -> list[str]:
+    """This user's Start menu and desktop (a OneDrive desktop included)."""
+    out = []
+    if h.env.get("APPDATA"):
+        out.append(ntpath.join(h.env["APPDATA"], "Microsoft\\Windows\\Start Menu\\Programs"))
+    out += [ntpath.join(h.env[k], "Desktop") for k in ("USERPROFILE", "ONEDRIVE") if h.env.get(k)]
+    return [p for p in out if h.exists(p)]
+
+
+def broken_shortcuts(h: Host | None = None, folders=None) -> list[str]:
+    """Shortcuts whose target is gone from a fixed disk that is still there."""
+    h, out = h or Host(), []
+    for top in folders or shortcut_folders(h):
+        for root, _dirs, files in os.walk(top):
+            for f in files:
+                p = os.path.join(root, f)
+                if not f.lower().endswith(".lnk"):
+                    continue
+                try:
+                    if os.path.getsize(p) > 1 << 20:
+                        continue
+                    with open(p, "rb") as fh:
+                        target = shortcut_target(fh.read())
+                except OSError:
+                    continue
+                if target and h.exists(target[:3]) and not h.exists(target) and _really_absent(target):
+                    out.append(p)
+    return sorted(out)
+
+
+def _really_absent(path: str) -> bool:
+    """exists() is also False when access is refused: only "not found" counts."""
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False

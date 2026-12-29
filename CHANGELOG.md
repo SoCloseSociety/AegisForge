@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`aegis memory`** (`macmon_core/memory.py`): who holds the memory by application, windows and AI sessions included, with shared pages divided and swap counted (Linux). It names what an ended AI session left behind, and emulators, test browsers, build daemons and development servers that do nothing. It closes nothing.
 - **`aegis checkup`** (`macmon_core/checkup.py`): security, health, junk files, developer leftovers, memory and startup in one report, most serious first, with the command for each. It changes nothing, and a part that could not be read is said so.
 - `aegis clean` on Linux: caches of closed browsers and applications (Flatpak included), extension installers already used, menu shortcuts to programs that are gone. A program that runs keeps its cache, and the report says what closing it would give back. Old installers in Downloads are reported, never offered.
+- `aegis clean` on Windows offers the shortcuts of the Start menu and the desktop whose program is gone from a fixed disk. On Windows and macOS it reports, without touching them, old installers in Downloads and the size of the Trash.
 - The page's Clean view offers the caches of package managers, never ticked in advance, and shows what was left alone and why.
 - `aegis health` on Linux: processor and disk are judged by the time programs waited for them, with the names of the busiest programs, instead of the length of the queue.
 - `aegis gc` lists the big stores of your tools (models, Gradle, uv, pnpm, test browsers, Android devices) with the command that empties each. It never removes them.
@@ -23,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `aegis gc` skips a cache that a running program uses (Linux).
 
 ### Fixed
+- macOS: a full clean offered the cache of a browser that was open, alone or inside its parent folder. It is now left alone and reported, and a browser started after the scan is skipped.
+- `aegis checkup` names what a security finding is about.
 - Windows: an action refused by the local page could lose its answer.
 
 ## [1.7.0] - 2026-12-29

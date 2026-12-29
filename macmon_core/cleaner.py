@@ -287,7 +287,9 @@ def run_cleaner(
 
     # Full system clean
     if json_out:         # nothing but JSON on stdout
-        console.print_json(json.dumps(_scan_all(), default=str))
+        with console.capture():
+            rows = _scan_all()
+        console.print_json(json.dumps(rows, default=str))
         return
     console.print(Panel("[bold]aegis clean[/] -- System Cleaner", border_style="cyan"))
 
@@ -335,10 +337,60 @@ def run_cleaner(
 
 def not_touched() -> list[dict]:
     """What a scan saw and will not remove, with what to do about it."""
-    if not IS_LINUX:
-        return []
-    from . import linux_cleaner
-    return linux_cleaner.report_only()
+    if IS_LINUX:
+        from . import linux_cleaner
+        return linux_cleaner.report_only()
+    held = _split_browsers()[1] if _held is None else _held
+    out = [{"name": r["name"], "size": r["size"], "count": r["count"],
+            "command": "in use: close the program, then scan again"} for r in held]
+    return out + _old_installers() + _trash_size()
+
+
+INSTALLERS = (".exe", ".msi", ".msix") if IS_WINDOWS else (".dmg", ".pkg", ".xip")
+INSTALLER_DAYS = 30
+
+
+def _old_installers(folder: Path | None = None, now: float | None = None) -> list[dict]:
+    """Installers left at the top of Downloads. Reported only: they are the user's files."""
+    cutoff, sizes = (now or time.time()) - INSTALLER_DAYS * 86400, []
+    try:
+        with os.scandir(folder or Path.home() / "Downloads") as it:
+            for e in it:
+                if e.name.lower().endswith(INSTALLERS) and e.is_file(follow_symlinks=False):
+                    st = e.stat(follow_symlinks=False)
+                    if max(_last_change(st), st.st_atime) < cutoff:
+                        sizes.append(disk_bytes(st))
+    except OSError:
+        pass
+    return [{"name": f"Installers in Downloads (unused for {INSTALLER_DAYS} days)", "size": sum(sizes),
+             "count": len(sizes), "command": "your files: look in ~/Downloads"}] if sizes else []
+
+
+def _trash_size() -> list[dict]:
+    """What the Trash holds: cleaned files still take their space there."""
+    if IS_WINDOWS:
+        from . import windows_system
+        size, n = windows_system.recycle_bin()
+        how = "empty the Recycle Bin"
+    else:
+        trash, how = Path.home() / ".Trash", "empty the Trash in Finder"
+        try:
+            n = sum(1 for e in os.scandir(trash) if e.name != ".DS_Store")
+        except OSError:                  # no Full Disk Access: unknown, so nothing is said
+            return []
+        size = dir_size(trash) if n else 0
+    return [{"name": "Trash", "size": size, "count": n, "command": how}] if n else []
+
+
+# browser rows the last full scan left alone because the browser is open
+_held: list[dict] | None = None
+
+
+def _split_browsers() -> tuple[list[dict], list[dict]]:
+    """(caches of closed browsers, caches of open ones)."""
+    rows = _windows_browser_rows() if IS_WINDOWS else _mac_browser_rows()
+    running = _running_browsers({r["browser"] for r in rows})
+    return [r for r in rows if r["browser"] not in running], [r for r in rows if r["browser"] in running]
 
 
 def _scan_all(progress=None) -> list[dict]:
@@ -350,17 +402,26 @@ def _scan_all(progress=None) -> list[dict]:
     if IS_LINUX:         # whole idle caches, last use instead of mtime, never an open file
         from . import linux_cleaner
         return linux_cleaner.scan(say)
+    global _held
     results = []
     say("Scanning system junk...")
     results.extend(_scan_system_junk())
     say("Scanning browser caches...")
-    results.extend(_scan_all_browsers())
+    idle, _held = _split_browsers()
+    results.extend(idle)
+    if IS_WINDOWS:
+        from . import windows_system
+        links = windows_system.broken_shortcuts()
+        if links:
+            results.append({"name": "Broken shortcuts", "size": sum(os.path.getsize(p) for p in links),
+                            "count": len(links), "paths": links})
     say("Scanning app caches...")
     results.extend(_scan_app_caches())
     say("Scanning user caches...")
     # ~/Library/Caches also holds the browser / app caches listed above: do not
     # promise the same bytes twice.
-    results.extend(_scan_user_caches({p for r in results for p in r["paths"]}))
+    results.extend(_scan_user_caches({p for r in results for p in r["paths"]},
+                                     held={p for r in _held for p in r["paths"]}))
     return results
 
 
@@ -419,12 +480,20 @@ def _execute_clean(results: list[dict], permanent: bool = False) -> int:
     Returns the bytes actually freed."""
     total_freed = 0
     for r in results:
+        if opened_since(r):
+            console.print(f"[yellow]{r['name']} skipped: the browser was opened since the scan.[/]")
+            continue
         total_freed += _clean_paths(r.get("paths", []), permanent, r.get("guard"))
 
     console.print(f"\n[green bold]Cleaned ~{format_size(total_freed)}[/]" + trash_note(total_freed, permanent))
     log_action("clean", f"freed ~{format_size(total_freed)}")
     _record_clean(sum(r["size"] for r in results), total_freed)
     return total_freed
+
+
+def opened_since(row: dict) -> bool:
+    """A browser cache whose browser was started between the preview and now."""
+    return bool(row.get("browser")) and bool(_running_browsers({row["browser"]}))
 
 
 def trash_note(freed: int, permanent: bool) -> str:
@@ -601,27 +670,28 @@ def _check_full_disk_access() -> bool:
 def _windows_browser_caches(names=None) -> list[dict]:
     """Cache folders of the browsers that are closed (Windows keeps the files of
     a running one locked, a clean would only half succeed)."""
-    from . import windows_system
-    found = windows_system.browser_cache_dirs(names=names)
-    running = _running_browsers({b for b, _ in found})
+    rows = _windows_browser_rows(names)
+    running = _running_browsers({r["browser"] for r in rows})
     for b in sorted(running):
         # stderr: `clean --json` prints the results on stdout
         err_console.print(f"[yellow]{b.title()} is running -- skipping its cache. Quit it first.[/]")
+    return [r for r in rows if r["browser"] not in running]
+
+
+def _windows_browser_rows(names=None) -> list[dict]:
+    from . import windows_system
     by: dict[str, list[str]] = {}
-    for b, d in found:
-        if b not in running:
-            by.setdefault(b, []).append(d)
+    for b, d in windows_system.browser_cache_dirs(names=names):
+        by.setdefault(b, []).append(d)
     results = []
     for b, dirs in by.items():
         size = sum(dir_size(Path(d)) for d in dirs)
         if size > 0:
-            results.append({"name": f"{b.title()} Cache", "size": size, "count": len(dirs), "paths": dirs})
+            results.append({"name": f"{b.title()} Cache", "size": size, "count": len(dirs), "paths": dirs, "browser": b})
     return results
 
 
-def _scan_all_browsers() -> list[dict]:
-    if IS_WINDOWS:
-        return _windows_browser_caches()
+def _mac_browser_rows() -> list[dict]:
     results = []
     if not _check_full_disk_access():
         console.print("[yellow]Note: Safari data is TCC-protected -- grant your terminal Full Disk Access to include it.[/]")
@@ -649,6 +719,7 @@ def _scan_all_browsers() -> list[dict]:
                 "size": cache_size,
                 "count": len(cache_paths),
                 "paths": cache_paths,
+                "browser": name,
             })
 
         # Crashpad
@@ -661,6 +732,7 @@ def _scan_all_browsers() -> list[dict]:
                         "size": s,
                         "count": 1,
                         "paths": [str(match)],
+                        "browser": name,
                     })
 
     # Safari extra
@@ -673,6 +745,7 @@ def _scan_all_browsers() -> list[dict]:
                     "size": s,
                     "count": 1,
                     "paths": [str(cache_path)],
+                    "browser": "safari",
                 })
 
     return results
@@ -863,10 +936,11 @@ def _scan_app_caches() -> list[dict]:
 
 # ── User Cache Scanner ───────────────────────────────────────────────────
 
-def _scan_user_caches(already: set = frozenset()) -> list[dict]:
+def _scan_user_caches(already: set = frozenset(), held: set = frozenset()) -> list[dict]:
     """The 20 biggest cache folders. ``already``: paths another category lists;
     those are left out, and their size is taken off a folder containing them
-    (Google/ contains Google/Chrome)."""
+    (Google/ contains Google/Chrome). ``held``: caches of open browsers; they
+    and any folder around them are left out."""
     results = []
 
     # cache_dirs() is per-OS: macOS ~/Library/Caches; Windows INetCache only
@@ -881,7 +955,7 @@ def _scan_user_caches(already: set = frozenset()) -> list[dict]:
                 if IS_WINDOWS and d.name.lower().startswith("content."):
                     continue   # Content.Outlook holds attachments the user opened (and may have edited)
                 if d.is_dir() and not d.is_symlink() and not is_junction(d):
-                    if str(d) in already:
+                    if str(d) in already or any(p == str(d) or p.startswith(str(d) + os.sep) for p in held):
                         continue
                     try:
                         s = dir_size(d) - sum(dir_size(Path(p)) for p in already

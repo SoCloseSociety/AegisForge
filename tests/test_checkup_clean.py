@@ -188,3 +188,81 @@ def test_a_test_cannot_trash_a_real_file():
     with pytest.raises(AssertionError, match="tried to remove"):
         import shutil
         shutil.rmtree(os.path.join(os.path.dirname(__file__), "no-such-folder"))
+
+
+# ── browsers that are open, shortcuts, installers, Trash on macOS and Windows ──
+
+def _lnk(path, drive_type=3, flags=0x3, unicode=True):
+    import struct
+    head = struct.pack("<I16sI", 0x4C, b"", flags).ljust(0x4C, b"\0")
+    ids = struct.pack("<H", 4) + b"\0\0\0\0" if flags & 1 else b""
+    vol = struct.pack("<4I", 0x11, drive_type, 0, 0x10) + b"\0"
+    header = 0x24 if unicode else 0x1C
+    ansi = path.encode("ascii", "replace") + b"\0"
+    base = header + len(vol)
+    wide = base + len(ansi) + 1
+    info = [0, header, 1, header, base, 0, base + len(ansi)] + ([wide, wide] if unicode else [])
+    body = struct.pack(f"<{len(info)}I", *info) + vol + ansi + b"\0" + (path.encode("utf-16-le") + b"\0\0" if unicode else b"")
+    return head + ids + body
+
+
+def test_shortcut_target_reads_plain_programs_only():
+    from macmon_core.windows_system import shortcut_target
+    assert shortcut_target(_lnk("C:\\Apps\\Été\\a.exe")) == "C:\\Apps\\Été\\a.exe"
+    assert shortcut_target(_lnk("C:\\Apps\\a.exe", unicode=False)) == "C:\\Apps\\a.exe"
+    assert shortcut_target(_lnk("C:\\Apps\\a.exe", flags=0x2)) == "C:\\Apps\\a.exe"
+    assert shortcut_target(_lnk("E:\\a.exe", drive_type=2)) is None          # USB stick
+    assert shortcut_target(_lnk("Z:\\a.exe", drive_type=4)) is None          # network
+    assert shortcut_target(_lnk("C:\\a.exe", flags=0x1003)) is None          # installer shortcut
+    assert shortcut_target(_lnk("C:\\a.exe", flags=0x1)) is None             # Store, Control Panel
+    good = _lnk("C:\\Apps\\a.exe")
+    for n in range(len(good)):                                               # truncated: never an exception
+        shortcut_target(good[:n])
+
+
+def test_a_shortcut_is_broken_only_when_the_program_is_surely_gone(tmp_path, monkeypatch):
+    from macmon_core import windows_system as w
+    from macmon_core.windows_security import Host
+    for name, target in (("gone", "C:\\gone.exe"), ("here", "C:\\here.exe"), ("drive", "D:\\x.exe"), ("denied", "C:\\denied.exe")):
+        (tmp_path / f"{name}.lnk").write_bytes(_lnk(target))
+    (tmp_path / "note.txt").write_text("x")
+    h = Host(env={}, exists=lambda p: p in ("C:\\", "C:\\here.exe"))
+    monkeypatch.setattr(w, "_really_absent", lambda p: p != "C:\\denied.exe")
+    assert [os.path.basename(p) for p in w.broken_shortcuts(h, [str(tmp_path)])] == ["gone.lnk"]
+
+
+def test_an_open_browser_keeps_its_cache_and_the_folder_around_it(tmp_path, monkeypatch):
+    caches = tmp_path / "Caches"
+    _f(caches / "Google/Chrome/f")
+    _f(caches / "Google/Other/f")
+    _f(caches / "app/f")
+    row = {"name": "Chrome Cache", "size": 5000, "count": 1, "paths": [str(caches / "Google/Chrome")], "browser": "chrome"}
+    for flag in ("IS_LINUX", "IS_WINDOWS"):
+        monkeypatch.setattr(cleaner, flag, False)
+    monkeypatch.setattr(cleaner, "_mac_browser_rows", lambda: [dict(row)])
+    monkeypatch.setattr(cleaner, "_scan_system_junk", lambda: [])
+    monkeypatch.setattr(cleaner, "_scan_app_caches", lambda: [])
+    monkeypatch.setattr(cleaner, "cache_dirs", lambda: [caches])
+    monkeypatch.setattr(cleaner, "_old_installers", lambda: [])
+    monkeypatch.setattr(cleaner, "_trash_size", lambda: [])
+    monkeypatch.setattr(cleaner, "_held", None)
+    running = {"chrome"}
+    monkeypatch.setattr(cleaner, "_running_browsers", lambda names: running & set(names))
+    offered = [p for r in cleaner._scan_all() for p in r["paths"]]
+    assert offered == [str(caches / "app")]
+    assert [r["name"] for r in cleaner.not_touched()] == ["Chrome Cache"]
+    running.clear()
+    assert str(caches / "Google/Chrome") in [p for r in cleaner._scan_all() for p in r["paths"]]
+    assert cleaner.not_touched() == []
+    running.add("chrome")                                                    # started after the preview
+    assert cleaner._execute_clean([dict(row)]) == 0
+    assert (caches / "Google/Chrome/f").exists()
+
+
+def test_old_installers_are_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr(cleaner, "INSTALLERS", (".dmg",))
+    _f(tmp_path / "old.dmg")
+    _f(tmp_path / "photo.jpg")
+    assert cleaner._old_installers(tmp_path) == []
+    row = cleaner._old_installers(tmp_path, now=time.time() + 40 * 86400)[0]
+    assert row["count"] == 1 and "Downloads" in row["name"]

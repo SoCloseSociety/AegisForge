@@ -491,7 +491,7 @@ def test_running_browser_is_skipped_and_cookies_refused(monkeypatch, tmp_path, c
         (b, str(tmp_path / b)) for b in ("chrome", "firefox")])
     monkeypatch.setattr(cleaner.psutil, "process_iter",
                         lambda attrs: [types.SimpleNamespace(info={"name": "Chrome.exe"})])
-    assert [r["name"] for r in cleaner._scan_all_browsers()] == ["Firefox Cache"]
+    assert [r["name"] for r in cleaner._split_browsers()[0]] == ["Firefox Cache"]
     assert cleaner._running_browsers({"chrome", "chromium", "edge"}) == {"chrome", "chromium"}   # one exe name
     monkeypatch.setattr(cleaner, "_execute_clean", lambda *a: pytest.fail("cookies must be refused"))
     cleaner._clean_browsers(all_browsers=True, cookies=True, force_yes=True)
