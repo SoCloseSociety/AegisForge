@@ -469,6 +469,7 @@ def run_system(scan=False, force_yes=False, json_out=False, call=None, root: str
     import subprocess
     import sys
 
+    from .platform_compat import no_window
     from .utils import confirm_action, console, format_size, log_action
     rows = system_junk(root)
     if json_out:
@@ -487,7 +488,8 @@ def run_system(scan=False, force_yes=False, json_out=False, call=None, root: str
                           force_yes=force_yes):
         return 0
     ask = [] if os.geteuid() == 0 else ["sudo"] if sys.stdin.isatty() else ["pkexec"]
-    call = call or (lambda argv: subprocess.run(argv, timeout=600).returncode)
+    # sudo and pkexec ask for the password on the terminal or in their own window, never on stdin
+    call = call or (lambda argv: subprocess.run(argv, timeout=600, stdin=subprocess.DEVNULL, **no_window()).returncode)
     failed = 0
     for r in rows:
         try:

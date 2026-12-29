@@ -723,7 +723,7 @@ def _scan_old_files(directory: Path, cutoff: float, strict: bool = False,
 
 
 def _born(st) -> float:
-    return getattr(st, "st_birthtime", st.st_ctime)
+    return getattr(st, "st_birthtime", None) or st.st_ctime
 
 
 def _all_old(folder: str, cutoff: float) -> bool:

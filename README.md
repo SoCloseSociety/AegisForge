@@ -424,6 +424,7 @@ aegis --help
 | `aegis ports` | Port manager |
 | `aegis clean --scan` | Preview cleanable junk |
 | `aegis clean --all -y` | Full system clean |
+| `aegis clean --system` | Linux: package archives, old journals and crash dumps (administrator) |
 | `aegis clean --browsers` | Browser cleaner |
 | `aegis gc --scan` | Preview dev garbage |
 | `aegis gc --all -y` | Full dev GC |
