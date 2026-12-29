@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added -- a crowded Linux workstation stays usable
+- **`aegis pressure --watch`** (`macmon_core/pressure.py`): every 5 seconds, heavy work started by coding agents (or already at nice 10+) moves to a low-weight group, and the biggest group is paused while the machine stalls on memory (2 minutes at most, the oldest group always runs). Never kills; `--undo` resumes everything. The guard only knew a few indexers and did nothing on a machine at load 90 with a full swap.
+- `packaging/linux/`: the user service, and `desktop-first.sh`, which puts the display server and the session ahead of everything else.
+
+### Changed
+- The page's fan turns at 4 images per second instead of the screen's full rate.
+
 ### Added -- settings that follow the machine, graphics cards, open ports
 - **Alert lines fit the machine** (`macmon_core/autotune.py`): memory, swap, disk, AI sessions and "swarm" lines come from the cores, memory, swap and system disk really present. A value in `sentinel.conf` or the machine policy still wins; `"autotune": false` turns it off. The app colours its figures with the same lines.
 - **Graphics cards** (`macmon_core/gpu.py`, NVIDIA on Linux / Windows, AMD on Linux): load, memory and temperature in the console, `aegis health` and the app. Alerts near the card's own slowdown temperature, and when a card stops answering. A sleeping laptop card is not woken up.

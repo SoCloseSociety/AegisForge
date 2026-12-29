@@ -1,0 +1,14 @@
+[Unit]
+Description=AegisForge pressure regulator (heavy work gives way to the desktop)
+ConditionPathExists=/proc/pressure/memory
+
+[Service]
+ExecStart=/usr/local/bin/aegis pressure --watch
+ExecStopPost=-/usr/local/bin/aegis pressure --undo
+Restart=always
+RestartSec=5
+CPUWeight=1000
+MemoryMax=300M
+
+[Install]
+WantedBy=default.target

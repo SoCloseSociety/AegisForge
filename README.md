@@ -21,8 +21,8 @@ uvx --from git+https://github.com/SoCloseSociety/AegisForge aegis gc --scan
   <img src="https://img.shields.io/badge/macOS-12%2B-575ECF?style=flat-square&logo=apple&logoColor=white" alt="macOS 12+">
   <img src="https://img.shields.io/badge/Windows%20%7C%20Linux-core-575ECF?style=flat-square" alt="Windows and Linux core support">
   <img src="https://img.shields.io/badge/license-MIT-575ECF?style=flat-square" alt="License">
-  <img src="https://img.shields.io/badge/modules-35-575ECF?style=flat-square" alt="35 modules">
-  <img src="https://img.shields.io/badge/commands-32-575ECF?style=flat-square" alt="32 commands">
+  <img src="https://img.shields.io/badge/modules-35-575ECF?style=flat-square" alt="36 modules">
+  <img src="https://img.shields.io/badge/commands-33-575ECF?style=flat-square" alt="33 commands">
   <img src="https://img.shields.io/badge/telemetry-none-brightgreen?style=flat-square" alt="No telemetry">
   <img src="https://img.shields.io/badge/cost-$0-brightgreen?style=flat-square" alt="Zero Cost">
 </p>
@@ -49,7 +49,7 @@ uvx --from git+https://github.com/SoCloseSociety/AegisForge aegis gc --scan
 
 If you have ever searched for *"how to clean my Mac"*, *"free CCleaner alternative for macOS"*, *"free up disk space on Mac"*, *"why is my Mac slow"*, or *"macOS system monitor CLI"* -- this is the tool, and it never phones home.
 
-**32 commands** · **35 modules** · **Live dashboard** · **Sentinel always-on watchdog** · **Keyboard shortcuts that execute real actions** · **Autopilot daemon** · **Thermal management** · **Security &amp; malware scanner** · **Docker manager** · **100% local, zero telemetry**
+**33 commands** · **36 modules** · **Live dashboard** · **Sentinel always-on watchdog** · **Keyboard shortcuts that execute real actions** · **Autopilot daemon** · **Thermal management** · **Security &amp; malware scanner** · **Docker manager** · **100% local, zero telemetry**
 
 ### Why developers pick AegisForge
 
@@ -679,7 +679,7 @@ the default below.
 ## Architecture
 
 ```
-macmon.py                CLI router (typer, 32 commands; the `aegis` command, historical file name)
+macmon.py                CLI router (typer, 33 commands; the `aegis` command, historical file name)
 macmon_core/
   dashboard.py           Live TUI (rich) -- 12 panels, keyboard shortcuts
   sentinel.py            Sentinel: 60s sampler, alerts, auto-remediation

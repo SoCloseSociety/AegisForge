@@ -674,7 +674,7 @@ a.btn { text-decoration: none; }
 .m-track, .m-arc { fill: none; stroke-width: 7; }
 .m-track { stroke: var(--elev); }
 .m-arc { stroke: currentColor; stroke-linecap: round; transition: stroke-dashoffset var(--dur-slow) var(--ease-out); }
-.m-fan { fill: currentColor; opacity: .32; transform-origin: 130px 150px; animation: spin 5s linear infinite; }
+.m-fan { fill: currentColor; opacity: .32; transform-origin: 130px 150px; animation: spin 5s steps(20) infinite; }  /* 4 images/s: a smooth spin costs a lot where the page is drawn by the processor */
 .m-hub { fill: var(--elev); stroke: currentColor; stroke-width: 2; }
 .m-slot { fill: var(--elev); }
 .m-fill { fill: currentColor; opacity: .85; transition: width var(--dur-slow) var(--ease-out), height var(--dur-slow) var(--ease-out), y var(--dur-slow) var(--ease-out); }

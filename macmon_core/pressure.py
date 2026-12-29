@@ -1,0 +1,329 @@
+"""The pressure regulator: keeps a crowded Linux workstation usable.
+
+The guard (guard.py) looks once a minute at ONE runaway process of a short
+allow-list. A desktop that freezes because forty legitimate jobs run at once
+needs something else: quick, and about GROUPS of processes. `aegis pressure
+--watch` runs as the user, every few seconds:
+
+  1. DEMOTE. A heavy process tree started by a coding agent (or already at
+     nice >= 10) is moved, running, into a low-weight systemd slice. It keeps
+     every idle core and gives way as soon as the desktop wants one.
+  2. PAUSE. When the machine stalls on memory, the biggest group of that slice
+     is frozen (cgroup freezer), one per step. The oldest group is never
+     frozen, so work always goes on. A pause ends when memory is back, after
+     ``PAUSE_MAX_S`` at the latest, and whenever the regulator stops.
+  3. LAST RESORT IS THE KERNEL'S. Demoted work gets a high ``oom_score_adj``:
+     if memory really runs out, a batch job goes, not the desktop.
+
+It NEVER kills. It never moves or freezes a tree holding a window the user
+opened, an agent session or an MCP server, and never freezes a git, ssh, copy,
+package or database operation.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+from .utils import MACMON_DIR
+
+SLICE = "aegisbatch.slice"
+WEIGHT = 10
+TICK_S = 5.0
+SUSTAIN = 3               # ticks a tree must stay heavy before it is moved
+HOT_CORES = 0.7
+BIG_RSS = 1.5e9
+FULL_HIGH, FULL_LOW = 10.0, 3.0     # % of the last 10 s every task waited for memory
+FREE_MIN = 0.05                     # RAM available AND swap free under this share: pause as well
+FREE_OK = 0.10
+CALM_TICKS = 3
+PAUSE_MAX_S = 120
+COOLDOWN_S = 120                    # a resumed group runs at least this long
+OOM_ADJ = 600
+
+AGENTS = {"claude", "codex"}
+WINDOWS = {"code", "chrome", "chromium", "firefox", "firefox-esr", "brave", "cursor"}
+NO_PAUSE = {"git", "rsync", "scp", "sftp", "ssh", "docker", "docker-compose", "apt", "apt-get", "dpkg", "pip", "pip3",
+            "npm", "pnpm", "yarn", "uv", "adb", "pg_dump", "pg_restore", "psql", "postgres", "mysqld", "redis-server",
+            "systemctl", "mv", "cp", "tar", "restic", "rclone", "alembic"}
+
+STATE = MACMON_DIR / "pressure.json"
+LOG = MACMON_DIR / "pressure.jsonl"
+
+
+class Host:
+    """Everything that touches the machine. Tests pass a fake."""
+
+    def __init__(self, slice_: str = SLICE, root: str = "/"):
+        self.slice, self.root, self.uid = slice_, root, os.getuid()
+
+    def read(self, path: str) -> str:
+        try:
+            with open(os.path.join(self.root, path.lstrip("/")), encoding="utf-8", errors="replace") as fh:
+                return fh.read()
+        except OSError:
+            return ""
+
+    def memory(self) -> dict:
+        """{"full": PSI avg10, "ram": available share, "swap": free share (1.0 without swap)}."""
+        m = re.search(r"^full avg10=([\d.]+)", self.read("/proc/pressure/memory"), re.M)
+        i = {k: int(v) for k, v in re.findall(r"^(\w+):\s+(\d+)", self.read("/proc/meminfo"), re.M)}
+        return {"full": float(m[1]) if m else 0.0,
+                "ram": i.get("MemAvailable", 1) / max(1, i.get("MemTotal", 1)),
+                "swap": i.get("SwapFree", 0) / i["SwapTotal"] if i.get("SwapTotal") else 1.0}
+
+    def processes(self) -> dict[int, dict]:
+        """This user's processes: {pid: ppid, name, cmd, nice, ticks, rss, start, cg}."""
+        out, page = {}, os.sysconf("SC_PAGE_SIZE")
+        for d in os.listdir(os.path.join(self.root, "proc")):
+            if not d.isdigit():
+                continue
+            try:
+                if os.stat(os.path.join(self.root, "proc", d)).st_uid != self.uid:
+                    continue
+            except OSError:
+                continue
+            st = self.read(f"/proc/{d}/stat").rpartition(")")[2].split()
+            if len(st) < 22 or st[0] in "ZX":
+                continue
+            cmd = self.read(f"/proc/{d}/cmdline").replace("\0", " ").strip()
+            out[int(d)] = {"ppid": int(st[1]), "cmd": cmd, "name": os.path.basename(cmd.split(" ")[0]).lstrip("-"),
+                           "nice": int(st[16]), "ticks": int(st[11]) + int(st[12]), "rss": int(st[21]) * page,
+                           "start": int(st[19]), "cg": self.read(f"/proc/{d}/cgroup").strip().rpartition("::")[2]}
+        return out
+
+    def _systemctl(self, *a) -> bool:
+        return subprocess.run(["systemctl", "--user", *a], stdin=subprocess.DEVNULL, capture_output=True,
+                              timeout=10).returncode == 0
+
+    def prepare(self):
+        self._systemctl("start", self.slice)
+        self._systemctl("set-property", "--runtime", self.slice, f"CPUWeight={WEIGHT}")
+
+    def demote(self, pids: list[int], label: str) -> str | None:
+        """Move running processes into a new scope of the slice (systemd does the move)."""
+        unit = f"aegis-{label}.scope"
+        argv = ["busctl", "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+                "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))", unit, "fail",
+                "4", "Slice", "s", self.slice, "PIDs", "au", str(len(pids)), *map(str, pids),
+                "CPUWeight", "t", str(WEIGHT), "CollectMode", "s", "inactive-or-failed", "0"]
+        r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+        return unit if r.returncode == 0 else None
+
+    def freeze(self, unit: str) -> bool:
+        return self._systemctl("freeze", unit)
+
+    def thaw(self, unit: str) -> bool:
+        """True when the group runs again, or no longer exists."""
+        return self._systemctl("thaw", unit) or not self._systemctl("is-active", unit)
+
+    def expendable(self, pid: int):
+        """Raising the score needs no privilege. Never lowers one."""
+        try:
+            path = os.path.join(self.root, f"proc/{pid}/oom_score_adj")
+            with open(path, encoding="utf-8") as fh:
+                if int(fh.read()) >= OOM_ADJ:
+                    return
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(str(OOM_ADJ))
+        except (OSError, ValueError):
+            pass
+
+
+def unit_of(cg: str) -> str:
+    return cg.rpartition("/")[2]
+
+
+def tree(root: int, kids: dict[int, list[int]]) -> list[int]:
+    out, todo = [], [root]
+    while todo:
+        p = todo.pop()
+        out.append(p)
+        todo += kids.get(p, [])
+    return out
+
+
+def _window(p: dict) -> bool:
+    return p["name"] in WINDOWS and "--headless" not in p["cmd"] and "--type=" not in p["cmd"]
+
+
+def movable(pids: list[int], procs: dict[int, dict]) -> bool:
+    """No agent session, no MCP server, no window of the user in this tree."""
+    return not any(procs[p]["name"] in AGENTS or "mcp" in procs[p]["cmd"].lower() or _window(procs[p]) for p in pids)
+
+
+def roots(procs: dict[int, dict], slice_: str) -> list[int]:
+    """Tops of the trees that may be moved: what an agent started, or work already at nice >= 10."""
+    out = []
+    for pid, p in procs.items():
+        if f"/{slice_}/" in p["cg"] or not unit_of(p["cg"]).endswith(".scope") or p["name"] in AGENTS:
+            continue
+        up = procs.get(p["ppid"])
+        if up and up["name"] in AGENTS:
+            out.append(pid)
+        elif p["nice"] >= 10 and not (up and up["nice"] >= 10):
+            a, seen = up, 0
+            while a and a["name"] not in AGENTS and seen < 64:     # under an agent: its own root covers it
+                a, seen = procs.get(a["ppid"]), seen + 1
+            if not a:
+                out.append(pid)
+    return out
+
+
+class Regulator:
+    def __init__(self, host, log=lambda e: None, save=lambda frozen: None, frozen: dict | None = None):
+        self.h, self.log, self.save = host, log, save
+        self.prev: dict = {}
+        self.streak: dict = {}
+        self.first: dict[str, float] = {}
+        self.frozen: dict[str, float] = dict(frozen or {})
+        self.thawed: dict[str, float] = {}
+        self.calm = 0
+        self.last = None
+
+    def _say(self, kind, now, **kw):
+        self.log({"ts": int(now), "kind": kind, **kw})
+
+    def resume(self, unit: str, now: float, why: str):
+        if not self.h.thaw(unit):           # keep the record: the next step tries again
+            self._say("error", now, unit=unit, why="could not resume")
+            return
+        self.frozen.pop(unit, None)
+        self.thawed[unit] = now
+        self.save(self.frozen)
+        self._say("resume", now, unit=unit, why=why)
+
+    def resume_all(self, now: float, why: str):
+        for u in list(self.frozen):
+            self.resume(u, now, why)
+
+    def step(self, now: float, hz: int = 100):
+        procs = self.h.processes()
+        dt = now - self.last if self.last else 0
+        self.last = now
+        cores = {pid: (p["ticks"] - self.prev[pid, p["start"]]) / hz / dt
+                 for pid, p in procs.items() if dt > 0 and (pid, p["start"]) in self.prev}
+        self.prev = {(pid, p["start"]): p["ticks"] for pid, p in procs.items()}
+        kids: dict[int, list[int]] = {}
+        for pid, p in procs.items():
+            kids.setdefault(p["ppid"], []).append(pid)
+
+        # 1. demote
+        streak = {}
+        for r in roots(procs, self.h.slice):
+            t = [p for p in tree(r, kids) if f"/{self.h.slice}/" not in procs[p]["cg"]]
+            use, rss = sum(cores.get(p, 0) for p in t), sum(procs[p]["rss"] for p in t)
+            if (use < HOT_CORES and rss < BIG_RSS) or not movable(t, procs):
+                continue
+            key = (r, procs[r]["start"])
+            streak[key] = self.streak.get(key, 0) + 1
+            if streak[key] >= SUSTAIN:
+                unit = self.h.demote(t, f"{r}-{procs[r]['start']}")
+                if not unit:
+                    streak[key] = 0         # a process ended meanwhile: try again later
+                self._say("demote" if unit else "error", now, unit=unit, pid=r, name=procs[r]["name"], n=len(t),
+                          cores=round(use, 1), rss_mb=int(rss / 1e6))
+        self.streak = streak
+
+        # 2. what lives in the slice
+        units: dict[str, list[int]] = {}
+        for pid, p in procs.items():
+            if f"/{self.h.slice}/" in p["cg"]:
+                units.setdefault(unit_of(p["cg"]), []).append(pid)
+                self.h.expendable(pid)
+        self.first = {u: self.first.get(u, min(procs[p]["start"] for p in ps)) for u, ps in units.items()}
+        self.thawed = {u: t for u, t in self.thawed.items() if u in units}
+        for u in [u for u in self.frozen if u not in units]:
+            self.frozen.pop(u)
+            self.save(self.frozen)
+
+        # 3. pause / resume
+        m = self.h.memory()
+        short = m["ram"] < FREE_MIN and m["swap"] < FREE_MIN
+        stalled = m["full"] >= FULL_HIGH or short
+        self.calm = self.calm + 1 if m["full"] <= FULL_LOW and (m["ram"] >= FREE_OK or m["swap"] >= FREE_OK) else 0
+        for u, t in list(self.frozen.items()):
+            if now - t >= PAUSE_MAX_S:
+                self.resume(u, now, "time limit")
+        if stalled:
+            running = sorted((u for u in units if u not in self.frozen), key=self.first.get)
+            can = [u for u in running[1:] if now - self.thawed.get(u, -1e9) >= COOLDOWN_S
+                   and not any(procs[p]["name"] in NO_PAUSE for p in units[u]) and movable(units[u], procs)]
+            if can:
+                u = max(can, key=lambda u: sum(procs[p]["rss"] for p in units[u]))
+                self.frozen[u] = now
+                self.save(self.frozen)          # recorded BEFORE the freeze: a crash still ends in a resume
+                if self.h.freeze(u):
+                    self._say("pause", now, unit=u, full=m["full"], ram=round(m["ram"], 3), swap=round(m["swap"], 3),
+                              rss_mb=int(sum(procs[p]["rss"] for p in units[u]) / 1e6))
+                else:
+                    self.resume(u, now, "could not pause")
+        elif self.frozen and self.calm >= CALM_TICKS:
+            self.resume(min(self.frozen, key=self.frozen.get), now, "memory is back")
+            self.calm = 0
+
+
+# ── the command ──────────────────────────────────────────────────────────
+
+def _load() -> dict[str, float]:
+    try:
+        return {str(k): float(v) for k, v in json.loads(STATE.read_text()).items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
+
+
+def _save(frozen: dict):
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(frozen))
+    os.replace(tmp, STATE)
+
+
+def _log(e: dict):
+    line = json.dumps(e, ensure_ascii=False)
+    print(line, flush=True)
+    try:
+        if LOG.exists() and LOG.stat().st_size > 2_000_000:
+            os.replace(LOG, LOG.with_suffix(".old"))
+        with open(LOG, "a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError:
+        pass
+
+
+def run_pressure(watch=False, undo=False, slice_=SLICE) -> int:
+    import signal
+    import sys
+    if not sys.platform.startswith("linux") or not Path("/proc/pressure/memory").exists():
+        print("The pressure regulator needs Linux with pressure information (PSI).")
+        return 1
+    MACMON_DIR.mkdir(parents=True, exist_ok=True)
+    reg = Regulator(Host(slice_), _log, _save, _load())
+    if undo or watch:
+        reg.resume_all(time.time(), "asked" if undo else "restart")     # a previous run may have left a pause
+    if undo:
+        return 1 if reg.frozen else 0
+    if not watch:
+        print(json.dumps({"slice": slice_, "memory": reg.h.memory(), "paused": sorted(reg.frozen)}))
+        try:
+            print("\n".join(LOG.read_text(encoding="utf-8").splitlines()[-15:]))
+        except OSError:
+            print("No action yet.")
+        return 0
+
+    def stop(*_):
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, stop)
+    reg.h.prepare()
+    hz = os.sysconf("SC_CLK_TCK")
+    try:
+        while True:
+            try:
+                reg.step(time.time(), hz)
+            except (OSError, subprocess.SubprocessError) as e:
+                _log({"ts": int(time.time()), "kind": "error", "why": repr(e)[:200]})
+            time.sleep(TICK_S)
+    finally:
+        reg.resume_all(time.time(), "regulator stopped")

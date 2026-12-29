@@ -467,6 +467,19 @@ def guard(
     run_guard(status=status, log=log, undo=undo, mode=mode, json_out=json_out)
 
 
+# ── Pressure regulator (Linux) ──────────────────────────────────────────
+
+@app.command()
+def pressure(
+    watch: bool = typer.Option(False, "--watch", help="Run the regulator (a systemd user service does this)"),
+    undo: bool = typer.Option(False, "--undo", help="Resume every group it paused"),
+    slice_: str = typer.Option("aegisbatch.slice", "--slice", help="Low-weight systemd user slice for heavy work"),
+):
+    """Linux: heavy background work gives way to the desktop, and waits when memory stalls. Never kills."""
+    from macmon_core.pressure import run_pressure
+    raise typer.Exit(run_pressure(watch=watch, undo=undo, slice_=slice_))
+
+
 # ── Local dashboard (read-only) ─────────────────────────────────────────
 
 @app.command()
