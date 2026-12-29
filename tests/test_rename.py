@@ -239,7 +239,9 @@ class TestRepoUrls:
     def test_android_update_points_at_the_new_repo_and_keeps_its_asset(self):
         manifest = json.loads((REPO / "apps/android/update/version.json").read_text())
         assert manifest["apkUrl"].startswith("https://github.com/SoCloseSociety/AegisForge/releases/download/")
-        assert manifest["apkUrl"].endswith("/aegisforge-9.apk")
+        assert manifest["apkUrl"].endswith(
+            f"/android-v{manifest['versionName']}/aegisforge-{manifest['versionCode']}.apk")
+        assert re.fullmatch(r"[0-9a-f]{64}", manifest["sha256"])
         java = (REPO / "apps/android/app/src/main/java/co/soclose/aegisforge/Updater.java").read_text()
         assert ("https://raw.githubusercontent.com/SoCloseSociety/AegisForge/main/"
                 "apps/android/update/version.json") in java
