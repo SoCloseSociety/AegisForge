@@ -471,14 +471,17 @@ def guard(
 
 @app.command()
 def pressure(
-    watch: bool = typer.Option(False, "--watch", help="Run the regulator (a systemd user service does this)"),
+    watch: bool = typer.Option(False, "--watch", help="Run the regulator (the service does this)"),
+    install: bool = typer.Option(False, "--install", help="Start it now and at every login"),
+    uninstall: bool = typer.Option(False, "--uninstall", help="Stop it, resume everything, remove the service"),
     undo: bool = typer.Option(False, "--undo", help="Resume every group it paused"),
     slice_: str = typer.Option("aegisbatch.slice", "--slice", help="Low-weight systemd user slice for heavy work"),
     relief: str = typer.Option("", "--relief", help="systemd user unit to start when memory gets short (a clean-up)"),
 ):
-    """Linux: heavy background work gives way to the desktop, and waits when memory stalls. Reversible."""
+    """Heavy background work gives way to the desktop, and waits when memory stalls. Reversible."""
     from macmon_core.pressure import run_pressure
-    raise typer.Exit(run_pressure(watch=watch, undo=undo, slice_=slice_, relief=relief))
+    raise typer.Exit(run_pressure(watch=watch, undo=undo, slice_=slice_, relief=relief,
+                                  install=True if install else False if uninstall else None))
 
 
 # ── Phone settings over adb ─────────────────────────────────────────────

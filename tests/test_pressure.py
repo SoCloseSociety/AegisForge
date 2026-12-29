@@ -256,3 +256,123 @@ def test_only_a_dead_process_held_by_a_crash_reporter(tmp_path, state, tracer, e
     host = pr.Host.__new__(pr.Host)
     host.root, host.uid = str(tmp_path), os.stat(tmp_path).st_uid
     assert host.held_dead() == expected
+
+
+# ── macOS and Windows: the same rules, other hands ───────────────────────
+
+class P:
+    """A psutil process of a small fake machine."""
+    log: list = []
+
+    def __init__(self, pid, ppid, argv, start=1.0):
+        self.pid, self._ppid, self.argv, self.start = pid, ppid, argv, start
+
+    def create_time(self): return self.start
+    def username(self): return "me"
+    def cmdline(self): return self.argv
+    def name(self): return "x"
+    def ppid(self): return self._ppid
+    def cpu_times(self): return type("T", (), {"user": 1.0, "system": .5})
+    def memory_info(self): return type("M", (), {"rss": 2e9})
+    def suspend(self): P.log.append(("suspend", self.pid))
+    def resume(self): P.log.append(("resume", self.pid))
+
+    def nice(self, v=None):
+        if v is not None:
+            P.log.append(("nice", self.pid))
+        return 0
+
+    def oneshot(self):
+        import contextlib
+        return contextlib.nullcontext()
+
+
+@pytest.fixture
+def portable(monkeypatch, tmp_path):
+    from macmon_core import pressure_host as ph
+    table = {p.pid: p for p in (P(1, 0, ["/Applications/Some Editor.app/bin/claude"]), P(2, 1, ["zsh"]),
+                                P(3, 2, ["C:\\Tools\\Node.EXE", "build"]), P(9, 0, ["other"]))}
+
+    def one(pid=None):
+        if pid is None:
+            return table[1]
+        if pid not in table:
+            raise ph.psutil.NoSuchProcess(pid)
+        return table[pid]
+    monkeypatch.setattr(ph.psutil, "Process", one)
+    monkeypatch.setattr(ph.psutil, "process_iter", lambda: list(table.values()))
+    P.log = []
+    return ph, ph.PortableHost(pr.SLICE, groups=tmp_path / "g.json"), table
+
+
+def test_portable_moves_what_the_agent_started_and_children_follow(portable):
+    ph, h, table = portable
+    procs = h.processes()
+    assert procs[1]["name"] == "claude" and procs[3]["name"] == "node"
+    assert pr.roots(procs, pr.SLICE) == [2]
+    unit = h.demote([2, 3], "2-100")
+    assert P.log == [("nice", 2), ("nice", 3)]
+    table[4] = P(4, 3, ["cc"])
+    procs = h.processes()
+    assert all(procs[p]["cg"] == f"/{pr.SLICE}/{unit}" for p in (2, 3, 4)) and pr.roots(procs, pr.SLICE) == []
+    assert procs[9]["cg"] == procs[1]["cg"] == "/session.scope"
+
+
+def test_portable_pause_survives_a_crash_and_never_touches_a_reused_pid(portable):
+    ph, h, table = portable
+    h.processes()
+    unit = h.demote([2, 3], "2-100")
+    assert h.freeze(unit) and P.log[-2:] == [("suspend", 2), ("suspend", 3)]
+    table[3] = P(3, 0, ["someone else"], start=50.0)
+    after = ph.PortableHost(pr.SLICE, groups=h.file)        # a new regulator, nothing in memory
+    P.log = []
+    assert after.thaw(unit) and P.log == [("resume", 2)] and after._saved() == {}
+
+
+@pytest.mark.parametrize("platform,level,avail,full", [("darwin", 1, .02, 0), ("darwin", 2, .3, 5), ("darwin", 4, .3, 20),
+                                                       ("win32", 0, .5, 0), ("win32", 0, .07, 5), ("win32", 0, .03, 20)])
+def test_portable_memory_verdict(portable, monkeypatch, platform, level, avail, full):
+    ph, h, _ = portable
+    monkeypatch.setattr(ph.sys, "platform", platform)
+    monkeypatch.setattr(ph, "mac_level", lambda: level)
+    monkeypatch.setattr(ph.psutil, "virtual_memory", lambda: type("V", (), {"available": avail * 100, "total": 100}))
+    assert h.memory()["full"] == full
+
+
+def test_start_at_login_files():
+    import plistlib
+    import xml.dom.minidom
+
+    from macmon_core import pressure_host as ph
+    cmd = ["/Dev & Co/python", "macmon.py", "pressure", "--watch"]
+    d = plistlib.loads(ph.plist(cmd))
+    assert d["ProgramArguments"] == cmd and d["KeepAlive"] and d["RunAtLoad"]
+    x = ph.task_xml(cmd, "PC\\me")
+    xml.dom.minidom.parseString(x.replace('encoding="UTF-16"', ""))
+    assert "LogonTrigger" in x and "PT1M</Interval><StopAt" not in x and "PT0S" in x and "RestartOnFailure" in x
+    assert "ExecStart='/Dev & Co/python' macmon.py pressure --watch" in ph.service(cmd)
+
+
+def test_real_processes_can_be_paused_and_resumed(tmp_path):
+    """On the machine the tests run on, whatever it is (Linux goes through psutil here as well)."""
+    import subprocess
+    import sys
+
+    from macmon_core import pressure_host as ph
+    kid = subprocess.Popen([sys.executable, "-c", "while True: pass"])
+    try:
+        h = ph.PortableHost(pr.SLICE, groups=tmp_path / "g.json")
+        assert kid.pid in h.processes()
+        unit = h.demote([kid.pid], "t")
+
+        def ticks():
+            import time
+            a = h.processes()[kid.pid]["ticks"]
+            time.sleep(.6)
+            return h.processes()[kid.pid]["ticks"] - a
+        assert ticks() > 0
+        assert h.freeze(unit) and ticks() <= 2
+        assert h.thaw(unit) and ticks() > 0
+    finally:
+        kid.kill()
+        kid.wait()

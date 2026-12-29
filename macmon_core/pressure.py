@@ -1,4 +1,4 @@
-"""The pressure regulator: keeps a crowded Linux workstation usable.
+"""The pressure regulator: keeps a crowded workstation usable.
 
 The guard (guard.py) looks once a minute at ONE runaway process of a short
 allow-list. A desktop that freezes because forty legitimate jobs run at once
@@ -22,6 +22,10 @@ needs something else: quick, and about GROUPS of processes. `aegis pressure
      dead process it was describing blocks the whole application: every window
      of the editor hangs. After ``STUCK_TICKS`` that reporter is ended, and the
      application starts again where it was.
+
+That is Linux. macOS and Windows have the same rules with other hands
+(pressure_host.py): 1 lowers the priority, 2 suspends the group's processes, 3
+only tells, 4 and 5 stay the system's.
 
 It NEVER kills anything else. It never moves or freezes a tree holding a window the user
 opened, an agent session or an MCP server, and never freezes a git, ssh, copy,
@@ -383,14 +387,27 @@ def _log(e: dict):
         pass
 
 
-def run_pressure(watch=False, undo=False, slice_=SLICE, relief="") -> int:
+def run_pressure(watch=False, undo=False, slice_=SLICE, relief="", install=None) -> int:
     import signal
     import sys
-    if not sys.platform.startswith("linux") or not Path("/proc/pressure/memory").exists():
-        print("The pressure regulator needs Linux with pressure information (PSI).")
+    linux = sys.platform.startswith("linux")
+    if linux and not Path("/proc/pressure/memory").exists():
+        print("The pressure regulator needs a Linux kernel with pressure information (PSI).")
         return 1
     MACMON_DIR.mkdir(parents=True, exist_ok=True)
-    reg = Regulator(Host(slice_, relief=relief), _log, _save, _load())
+    if install is not None:
+        from .pressure_host import autostart
+        ok, why = autostart(install)
+        print(why if not ok else "Started, now and at every login." if install else "Stopped and removed.")
+        if install or not ok:
+            return 0 if ok else 1
+        undo = True
+    if linux:
+        host = Host(slice_, relief=relief)
+    else:
+        from .pressure_host import PortableHost
+        host = PortableHost(slice_)
+    reg = Regulator(host, _log, _save, _load())
     if undo or watch:
         reg.resume_all(time.time(), "asked" if undo else "restart")     # a previous run may have left a pause
     if undo:
@@ -407,12 +424,12 @@ def run_pressure(watch=False, undo=False, slice_=SLICE, relief="") -> int:
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, stop)
     reg.h.prepare()
-    hz = os.sysconf("SC_CLK_TCK")
+    hz = getattr(host, "hz", 0) or os.sysconf("SC_CLK_TCK")
     try:
         while True:
             try:
                 reg.step(time.time(), hz)
-            except (OSError, subprocess.SubprocessError) as e:
+            except Exception as e:      # one bad reading must not leave the machine without a regulator
                 _log({"ts": int(time.time()), "kind": "error", "why": repr(e)[:200]})
             time.sleep(TICK_S)
     finally:
