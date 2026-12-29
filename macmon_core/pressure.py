@@ -18,7 +18,12 @@ needs something else: quick, and about GROUPS of processes. `aegis pressure
   4. LAST RESORT IS THE KERNEL'S. Demoted work gets a high ``oom_score_adj``:
      if memory really runs out, a batch job goes, not the desktop.
 
-It NEVER kills. It never moves or freezes a tree holding a window the user
+  5. FREE A FROZEN APP. A crash reporter (crashpad) that never lets go of the
+     dead process it was describing blocks the whole application: every window
+     of the editor hangs. After ``STUCK_TICKS`` that reporter is ended, and the
+     application starts again where it was.
+
+It NEVER kills anything else. It never moves or freezes a tree holding a window the user
 opened, an agent session or an MCP server, and never freezes a git, ssh, copy,
 package or database operation.
 """
@@ -50,12 +55,15 @@ STRAIN = 5.0                        # stall share from which the clean-up starts
 RELIEF_S = 600
 NOTICE_S = 900                      # the same notice at most every 15 minutes
 LONG_STALL_S = 60
+STUCK_TICKS = 6                     # a dead process held this long by a crash reporter is a hang, not a report
 
 AGENTS = {"claude", "codex"}
 WINDOWS = {"code", "chrome", "chromium", "firefox", "firefox-esr", "brave", "cursor"}
 NO_PAUSE = {"git", "rsync", "scp", "sftp", "ssh", "docker", "docker-compose", "apt", "apt-get", "dpkg", "pip", "pip3",
             "npm", "pnpm", "yarn", "uv", "adb", "pg_dump", "pg_restore", "psql", "postgres", "mysqld", "redis-server",
             "systemctl", "mv", "cp", "tar", "restic", "rclone", "alembic"}
+
+REPORTERS = {"chrome_crashpad_handler", "crashpad_handler"}
 
 STATE = MACMON_DIR / "pressure.json"
 LOG = MACMON_DIR / "pressure.jsonl"
@@ -101,6 +109,23 @@ class Host:
                            "nice": int(st[16]), "ticks": int(st[11]) + int(st[12]), "rss": int(st[21]) * page,
                            "start": int(st[19]), "cg": self.read(f"/proc/{d}/cgroup").strip().rpartition("::")[2]}
         return out
+
+    def held_dead(self) -> list[tuple[int, int]]:
+        """(dead process, crash reporter holding it) for this user."""
+        out = []
+        for d in os.listdir(os.path.join(self.root, "proc")):
+            if not d.isdigit() or self.read(f"/proc/{d}/stat").rpartition(")")[2].split()[:1] != ["Z"]:
+                continue
+            m = re.search(r"^TracerPid:\s+(\d+)", self.read(f"/proc/{d}/status"), re.M)
+            tracer = int(m[1]) if m else 0
+            exe = self.read(f"/proc/{tracer}/cmdline").split("\0")[0] if tracer else ""
+            if os.path.basename(exe) in REPORTERS and os.stat(os.path.join(self.root, f"proc/{tracer}")).st_uid == self.uid:
+                out.append((int(d), tracer))
+        return out
+
+    def end(self, pid: int):
+        import signal
+        os.kill(pid, signal.SIGTERM)
 
     def _systemctl(self, *a) -> bool:
         return subprocess.run(["systemctl", "--user", *a], stdin=subprocess.DEVNULL, capture_output=True,
@@ -215,6 +240,7 @@ class Regulator:
         self.last = None
         self.since = None                   # start of the current stall
         self.sent: dict[str, float] = {}
+        self.held: dict[tuple[int, int], int] = {}
 
     def _say(self, kind, now, **kw):
         self.log({"ts": int(now), "kind": kind, **kw})
@@ -245,7 +271,20 @@ class Regulator:
         for u in list(self.frozen):
             self.resume(u, now, why)
 
+    def unstick(self, now: float):
+        self.held = {k: self.held.get(k, 0) + 1 for k in self.h.held_dead()}
+        for (dead, reporter), n in self.held.items():
+            if n >= STUCK_TICKS:
+                self.held[dead, reporter] = 0
+                self.h.end(reporter)
+                self._say("unstick", now, dead=dead, reporter=reporter)
+                self._tell("unstick", "Freed a frozen application", "normal", now)
+
     def step(self, now: float, hz: int = 100):
+        try:
+            self.unstick(now)
+        except OSError as e:
+            self._say("error", now, why=f"unstick: {e!r}"[:200])
         procs = self.h.processes()
         dt = now - self.last if self.last else 0
         self.last = now

@@ -19,6 +19,7 @@ class Fake:
     slice = pr.SLICE
 
     def __init__(self, procs, mem=OK):
+        self.dead = []
         self.procs, self.mem, self.calls, self.ok, self.thaws, self.moves = procs, mem, [], True, True, True
 
     def processes(self):
@@ -45,6 +46,13 @@ class Fake:
 
     def expendable(self, pid):
         self.calls.append(("oom", pid))
+
+    def held_dead(self):
+        return self.dead
+
+    def end(self, pid):
+        self.calls.append(("end", pid))
+        self.dead = []
 
     def relief(self):
         self.calls.append(("relief", None))
@@ -223,3 +231,28 @@ def test_the_notice_is_plain(lang, word):
     from macmon_core import notices
     n = notices.compose("Aegis pressure", "Paused background work, memory was stalling", lang)
     assert word in n.title and "2 minutes" in n.body
+
+
+def test_an_app_blocked_by_its_crash_reporter_is_freed_once():
+    h = two(mem=OK)
+    h.dead = [(50, 51)]
+    reg = pr.Regulator(h)
+    t = run(reg, pr.STUCK_TICKS - 1)
+    assert h.did("end") == []                   # a real report takes a few seconds: leave it
+    run(reg, 5, t)
+    assert h.did("end") == [51] and h.did("notify") == ["normal"]
+
+
+@pytest.mark.parametrize("state,tracer,expected", [
+    ("Z", "/opt/app/chrome_crashpad_handler", [(50, 51)]), ("Z", "/usr/bin/gdb", []), ("S", "/opt/app/chrome_crashpad_handler", [])])
+def test_only_a_dead_process_held_by_a_crash_reporter(tmp_path, state, tracer, expected):
+    import os
+    for pid, st, cmd in ((50, state, ""), (51, "S", tracer)):
+        d = tmp_path / f"proc/{pid}"
+        d.mkdir(parents=True)
+        (d / "stat").write_text(f"{pid} (my app) {st} 1 1")
+        (d / "status").write_text(f"Name:\tx\nTracerPid:\t{51 if pid == 50 else 0}\n")
+        (d / "cmdline").write_text(cmd + "\0--x\0")
+    host = pr.Host.__new__(pr.Host)
+    host.root, host.uid = str(tmp_path), os.stat(tmp_path).st_uid
+    assert host.held_dead() == expected

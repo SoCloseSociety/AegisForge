@@ -476,7 +476,7 @@ def pressure(
     slice_: str = typer.Option("aegisbatch.slice", "--slice", help="Low-weight systemd user slice for heavy work"),
     relief: str = typer.Option("", "--relief", help="systemd user unit to start when memory gets short (a clean-up)"),
 ):
-    """Linux: heavy background work gives way to the desktop, and waits when memory stalls. Never kills."""
+    """Linux: heavy background work gives way to the desktop, and waits when memory stalls. Reversible."""
     from macmon_core.pressure import run_pressure
     raise typer.Exit(run_pressure(watch=watch, undo=undo, slice_=slice_, relief=relief))
 
