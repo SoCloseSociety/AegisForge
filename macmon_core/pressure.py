@@ -102,7 +102,7 @@ class Host:
     dead: list[int] | None = None       # the dead processes the last sweep met; None before the first
 
     def __init__(self, slice_: str = SLICE, root: str = "/", relief: str = "", judge: str = "", peer: str = ""):
-        self.slice, self.root, self.uid, self.relief_unit = slice_, root, os.getuid(), relief
+        self.slice, self.root, self.uid, self.relief_unit = slice_, root, getattr(os, "getuid", int)(), relief
         self.judge, self.peer = judge, peer
         self.kept: dict[int, tuple] = {}    # {pid: (start, short name), cmd, cg}: a step must cost next to nothing
         self.sweep = 0
@@ -130,7 +130,7 @@ class Host:
     def read(self, path: str) -> str:
         # os.read, not open(): thousands of these small files are read every minute
         try:
-            fd = os.open(os.path.join(self.root, path.lstrip("/")), os.O_RDONLY | os.O_CLOEXEC)
+            fd = os.open(os.path.join(self.root, path.lstrip("/")), os.O_RDONLY)
         except OSError:
             return ""
         try:
