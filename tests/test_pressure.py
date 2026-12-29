@@ -258,6 +258,62 @@ def test_only_a_dead_process_held_by_a_crash_reporter(tmp_path, state, tracer, e
     assert host.held_dead() == expected
 
 
+def small_proc(tmp_path, full=0.0):
+    import os
+    (tmp_path / "proc/pressure").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "proc/pressure/memory").write_text(f"full avg10={full} avg60=1 avg300=1 total=1\n")
+    (tmp_path / "proc/meminfo").write_text("MemTotal: 100 kB\nMemAvailable: 90 kB\n")
+
+    def put(pid, name, cmd, cg, state="S", start=7):
+        d = tmp_path / f"proc/{pid}"
+        d.mkdir(exist_ok=True)
+        (d / "stat").write_text(f"{pid} ({name}) {state} 1 " + "0 " * 9 + "3 4 0 0 0 5 0 0 " + f"{start} 0 2 0 0")
+        (d / "cmdline").write_text(cmd.replace(" ", "\0") + "\0")
+        (d / "cgroup").write_text(f"0::{cg}\n")
+    host = pr.Host(root=str(tmp_path))
+    host.uid = os.stat(tmp_path).st_uid
+    return host, put
+
+
+def test_a_step_remembers_a_process_but_never_after_it_became_another(tmp_path):
+    h, put = small_proc(tmp_path)
+    put(60, "python3", "python3 build.py", "/a.slice/x.scope")
+    first = h.processes()[60]
+    assert first["name"] == "python3" and first["cg"] == "/a.slice/x.scope" and first["ticks"] == 7 and first["start"] == 7
+    read = []
+    real = h.read
+    h.read = lambda path: read.append(path) or real(path)
+    assert h.processes()[60] == first and not [p for p in read if "cmdline" in p or "cgroup" in p]
+    put(60, "git", "git push", "/a.slice/x.scope")                      # same process, another program
+    assert h.processes()[60]["name"] == "git"
+    put(60, "git", "rsync a b", "/a.slice/x.scope", start=8)            # number used again
+    assert h.processes()[60]["name"] == "rsync"
+
+
+def test_what_is_remembered_is_read_again_in_time_and_at_once_when_memory_is_short(tmp_path):
+    h, put = small_proc(tmp_path)
+    put(60, "sh", "sh a", "/a.slice/x.scope")
+    h.processes()
+    put(60, "sh", "sh b", "/a.slice/y.scope")
+    small_proc(tmp_path, full=pr.ASK_FULL)
+    assert h.processes()[60]["cg"] == "/a.slice/y.scope"
+    small_proc(tmp_path)
+    put(60, "sh", "sh c", "/a.slice/z.scope")
+    assert [h.processes()[60]["cmd"] for _ in range(pr.RECHECK)][-1] == "sh c"
+
+
+def test_a_process_that_dies_between_two_sweeps_is_still_seen(tmp_path):
+    h, put = small_proc(tmp_path)
+    put(51, "chrome_crashpad", "/opt/app/chrome_crashpad_handler --x", "/s.scope")
+    put(50, "app", "app", "/s.scope")
+    (tmp_path / "proc/50/status").write_text("TracerPid:\t51\n")
+    h.processes()
+    assert h.held_dead() == []
+    put(50, "app", "", "/s.scope", state="Z")
+    h.processes()
+    assert h.held_dead() == [(50, 51)]
+
+
 # ── macOS and Windows: the same rules, other hands ───────────────────────
 
 class P:

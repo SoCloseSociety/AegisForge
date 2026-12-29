@@ -75,6 +75,7 @@ ASK_FULL, ASK_RAM = 5.0, 0.10       # from here the questions are put, before an
 FRESH_S, STALE_S = 10, 30
 JUDGE_MAX = 4                       # groups asked about per step: a step must stay short
 CLOCK_S = 60                        # two programs reading the same clock may differ by a slow step, not more
+RECHECK = 6                         # steps a process's command and group are kept before they are read again
 OOM_ADJ = 600
 STRAIN = 5.0                        # stall share from which the clean-up starts, before any pause
 RELIEF_S = 600
@@ -97,9 +98,13 @@ LOG = MACMON_DIR / "pressure.jsonl"
 class Host:
     """Everything that touches the machine. Tests pass a fake."""
 
+    dead: list[int] | None = None       # the dead processes the last sweep met; None before the first
+
     def __init__(self, slice_: str = SLICE, root: str = "/", relief: str = "", judge: str = "", peer: str = ""):
         self.slice, self.root, self.uid, self.relief_unit = slice_, root, os.getuid(), relief
         self.judge, self.peer = judge, peer
+        self.kept: dict[int, tuple] = {}    # {pid: (start, short name), cmd, cg}: a step must cost next to nothing
+        self.sweep = 0
 
     def verdict(self, unit: str) -> int | None:
         """0 = may wait, 1 = nobody said so, 2 = never; None = no answer."""
@@ -122,11 +127,20 @@ class Host:
             return set()
 
     def read(self, path: str) -> str:
+        # os.read, not open(): thousands of these small files are read every minute
         try:
-            with open(os.path.join(self.root, path.lstrip("/")), encoding="utf-8", errors="replace") as fh:
-                return fh.read()
+            fd = os.open(os.path.join(self.root, path.lstrip("/")), os.O_RDONLY | os.O_CLOEXEC)
         except OSError:
             return ""
+        try:
+            parts = []
+            while part := os.read(fd, 65536):
+                parts.append(part)
+            return b"".join(parts).decode("utf-8", "replace")
+        except OSError:
+            return ""
+        finally:
+            os.close(fd)
 
     def memory(self) -> dict:
         """{"full": PSI avg10, "ram": available share, "swap": free share (1.0 without swap)}."""
@@ -139,27 +153,41 @@ class Host:
     def processes(self) -> dict[int, dict]:
         """This user's processes: {pid: ppid, name, cmd, nice, ticks, rss, start, cg}."""
         out, page = {}, os.sysconf("SC_PAGE_SIZE")
-        for d in os.listdir(os.path.join(self.root, "proc")):
+        m = self.memory()
+        # a pause may be near: nothing remembered is good enough to decide it
+        near = m["full"] >= ASK_FULL or m["ram"] < ASK_RAM
+        self.sweep, before, self.kept, self.dead = self.sweep + 1, self.kept, {}, []
+        proc = os.path.join(self.root, "proc")
+        for d in os.listdir(proc):
             if not d.isdigit():
                 continue
             try:
-                if os.stat(os.path.join(self.root, "proc", d)).st_uid != self.uid:
+                if os.stat(f"{proc}/{d}").st_uid != self.uid:
                     continue
             except OSError:
                 continue
-            st = self.read(f"/proc/{d}/stat").rpartition(")")[2].split()
+            head, _, tail = self.read(f"/proc/{d}/stat").rpartition(")")
+            st, pid = tail.split(), int(d)
+            if st[:1] == ["Z"]:
+                self.dead.append(pid)
             if len(st) < 22 or st[0] in "ZX":
                 continue
-            cmd = self.read(f"/proc/{d}/cmdline").replace("\0", " ").strip()
-            out[int(d)] = {"ppid": int(st[1]), "cmd": cmd, "name": os.path.basename(cmd.split(" ")[0]).lstrip("-"),
-                           "nice": int(st[16]), "ticks": int(st[11]) + int(st[12]), "rss": int(st[21]) * page,
-                           "start": int(st[19]), "cg": self.read(f"/proc/{d}/cgroup").strip().rpartition("::")[2]}
+            who = (st[19], head)                # a new program in the same process has another short name
+            old = before.get(pid)
+            if near or not old or old[0] != who or (self.sweep + pid) % RECHECK == 0:
+                old = (who, self.read(f"/proc/{d}/cmdline").replace("\0", " ").strip(),
+                       self.read(f"/proc/{d}/cgroup").strip().rpartition("::")[2])
+            self.kept[pid] = old
+            cmd = old[1]
+            out[pid] = {"ppid": int(st[1]), "cmd": cmd, "name": os.path.basename(cmd.split(" ")[0]).lstrip("-"),
+                        "nice": int(st[16]), "ticks": int(st[11]) + int(st[12]), "rss": int(st[21]) * page,
+                        "start": int(st[19]), "cg": old[2]}
         return out
 
     def held_dead(self) -> list[tuple[int, int]]:
         """(dead process, crash reporter holding it) for this user."""
         out = []
-        for d in os.listdir(os.path.join(self.root, "proc")):
+        for d in os.listdir(os.path.join(self.root, "proc")) if self.dead is None else map(str, self.dead):
             if not d.isdigit() or self.read(f"/proc/{d}/stat").rpartition(")")[2].split()[:1] != ["Z"]:
                 continue
             m = re.search(r"^TracerPid:\s+(\d+)", self.read(f"/proc/{d}/status"), re.M)
@@ -184,6 +212,8 @@ class Host:
     def demote(self, pids: list[int], label: str) -> str | None:
         """Move running processes into a new scope of the slice (systemd does the move)."""
         unit = f"aegis-{label}.scope"
+        for p in pids:
+            self.kept.pop(p, None)              # their group is about to change
         argv = ["busctl", "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
                 "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))", unit, "fail",
                 "4", "Slice", "s", self.slice, "PIDs", "au", str(len(pids)), *map(str, pids),
