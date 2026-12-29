@@ -12,7 +12,10 @@ needs something else: quick, and about GROUPS of processes. `aegis pressure
      is frozen (cgroup freezer), one per step. The oldest group is never
      frozen, so work always goes on. A pause ends when memory is back, after
      ``PAUSE_MAX_S`` at the latest, and whenever the regulator stops.
-  3. LAST RESORT IS THE KERNEL'S. Demoted work gets a high ``oom_score_adj``:
+  3. CLEAN UP AND TELL. When memory gets short it starts the machine's own
+     clean-up unit (``--relief``, at most every ``RELIEF_S``), and says what it
+     did in a notification; a stall that lasts is a critical one.
+  4. LAST RESORT IS THE KERNEL'S. Demoted work gets a high ``oom_score_adj``:
      if memory really runs out, a batch job goes, not the desktop.
 
 It NEVER kills. It never moves or freezes a tree holding a window the user
@@ -43,6 +46,10 @@ CALM_TICKS = 3
 PAUSE_MAX_S = 120
 COOLDOWN_S = 120                    # a resumed group runs at least this long
 OOM_ADJ = 600
+STRAIN = 5.0                        # stall share from which the clean-up starts, before any pause
+RELIEF_S = 600
+NOTICE_S = 900                      # the same notice at most every 15 minutes
+LONG_STALL_S = 60
 
 AGENTS = {"claude", "codex"}
 WINDOWS = {"code", "chrome", "chromium", "firefox", "firefox-esr", "brave", "cursor"}
@@ -57,8 +64,8 @@ LOG = MACMON_DIR / "pressure.jsonl"
 class Host:
     """Everything that touches the machine. Tests pass a fake."""
 
-    def __init__(self, slice_: str = SLICE, root: str = "/"):
-        self.slice, self.root, self.uid = slice_, root, os.getuid()
+    def __init__(self, slice_: str = SLICE, root: str = "/", relief: str = ""):
+        self.slice, self.root, self.uid, self.relief_unit = slice_, root, os.getuid(), relief
 
     def read(self, path: str) -> str:
         try:
@@ -135,6 +142,14 @@ class Host:
         """True when the group runs again, or no longer exists."""
         return self._freezer(unit, "0") or not os.path.exists(self.group(unit))
 
+    def relief(self) -> bool:
+        """Start the machine's clean-up unit, without waiting for it."""
+        return bool(self.relief_unit) and self._systemctl("start", "--no-block", self.relief_unit)
+
+    def notify(self, msg: str, urgency: str):
+        from . import sentinel
+        sentinel._notify(f"{sentinel.ALERT_TITLE} pressure", msg, urgency)
+
     def expendable(self, pid: int):
         """Raising the score needs no privilege. Never lowers one."""
         try:
@@ -198,9 +213,24 @@ class Regulator:
         self.thawed: dict[str, float] = {}
         self.calm = 0
         self.last = None
+        self.since = None                   # start of the current stall
+        self.sent: dict[str, float] = {}
 
     def _say(self, kind, now, **kw):
         self.log({"ts": int(now), "kind": kind, **kw})
+
+    def _due(self, key: str, every: float, now: float) -> bool:
+        if now - self.sent.get(key, -1e9) < every:
+            return False
+        self.sent[key] = now
+        return True
+
+    def _tell(self, key: str, msg: str, urgency: str, now: float):
+        if self._due(key, NOTICE_S, now):
+            try:
+                self.h.notify(msg, urgency)
+            except Exception as e:          # a notice must never stop the regulator
+                self._say("error", now, why=f"notice: {e!r}"[:200])
 
     def resume(self, unit: str, now: float, why: str):
         if not self.h.thaw(unit):           # keep the record: the next step tries again
@@ -260,6 +290,9 @@ class Regulator:
         short = m["ram"] < FREE_MIN and m["swap"] < FREE_MIN
         stalled = m["full"] >= FULL_HIGH or short
         self.calm = self.calm + 1 if m["full"] <= FULL_LOW and (m["ram"] >= FREE_OK or m["swap"] >= FREE_OK) else 0
+        self.since = (self.since or now) if stalled else None
+        if (stalled or m["full"] >= STRAIN) and self._due("relief", RELIEF_S, now) and self.h.relief():
+            self._say("relief", now, full=m["full"], ram=round(m["ram"], 3), swap=round(m["swap"], 3))
         for u, t in list(self.frozen.items()):
             if now - t >= PAUSE_MAX_S:
                 self.resume(u, now, "time limit")
@@ -274,8 +307,11 @@ class Regulator:
                 if self.h.freeze(u):
                     self._say("pause", now, unit=u, full=m["full"], ram=round(m["ram"], 3), swap=round(m["swap"], 3),
                               rss_mb=int(sum(procs[p]["rss"] for p in units[u]) / 1e6))
+                    self._tell("pause", "Paused background work, memory was stalling", "normal", now)
                 else:
                     self.resume(u, now, "could not pause")
+            if now - self.since >= LONG_STALL_S:
+                self._tell("long", "Memory still stalling after the pauses", "critical", now)
         elif self.frozen and self.calm >= CALM_TICKS:
             self.resume(min(self.frozen, key=self.frozen.get), now, "memory is back")
             self.calm = 0
@@ -308,14 +344,14 @@ def _log(e: dict):
         pass
 
 
-def run_pressure(watch=False, undo=False, slice_=SLICE) -> int:
+def run_pressure(watch=False, undo=False, slice_=SLICE, relief="") -> int:
     import signal
     import sys
     if not sys.platform.startswith("linux") or not Path("/proc/pressure/memory").exists():
         print("The pressure regulator needs Linux with pressure information (PSI).")
         return 1
     MACMON_DIR.mkdir(parents=True, exist_ok=True)
-    reg = Regulator(Host(slice_), _log, _save, _load())
+    reg = Regulator(Host(slice_, relief=relief), _log, _save, _load())
     if undo or watch:
         reg.resume_all(time.time(), "asked" if undo else "restart")     # a previous run may have left a pause
     if undo:

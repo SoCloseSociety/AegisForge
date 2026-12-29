@@ -46,6 +46,13 @@ class Fake:
     def expendable(self, pid):
         self.calls.append(("oom", pid))
 
+    def relief(self):
+        self.calls.append(("relief", None))
+        return True
+
+    def notify(self, msg, urgency):
+        self.calls.append(("notify", urgency))
+
     def did(self, kind):
         return [c[1] for c in self.calls if c[0] == kind]
 
@@ -181,3 +188,38 @@ def test_the_real_freezer_writes_the_kernel_file(tmp_path):
     assert host.freeze("a.scope") and (d / "cgroup.freeze").read_text() == "1"
     assert host.thaw("a.scope") and (d / "cgroup.freeze").read_text() == "0"
     assert not host.freeze("gone.scope") and host.thaw("gone.scope")     # nothing left to resume
+
+
+def test_a_stall_cleans_up_once_and_tells_once_then_warns_if_it_lasts():
+    h = two()
+    reg = pr.Regulator(h)
+    t = run(reg, 3)
+    assert len(h.did("relief")) == 1 and h.did("notify") == ["normal"]
+    run(reg, 1 + pr.LONG_STALL_S // 5, t)
+    assert len(h.did("relief")) == 1 and h.did("notify") == ["normal", "critical"]
+
+
+def test_the_clean_up_starts_before_any_pause():
+    h = two(mem={"full": pr.STRAIN, "ram": .3, "swap": .3})
+    run(pr.Regulator(h), 3)
+    assert len(h.did("relief")) == 1 and h.did("freeze") == [] and h.did("notify") == []
+
+
+def test_a_calm_machine_is_left_alone():
+    h = two(mem=OK)
+    run(pr.Regulator(h), 5)
+    assert not any(h.did(k) for k in ("relief", "notify", "freeze", "thaw"))
+
+
+def test_a_broken_notifier_does_not_stop_the_regulator():
+    h, seen = two(), []
+    h.notify = lambda *a: 1 / 0
+    pr.Regulator(h, log=seen.append).step(1000)
+    assert h.did("freeze") == ["b.scope"] and any("notice" in str(e.get("why")) for e in seen)
+
+
+@pytest.mark.parametrize("lang,word", [("fr", "pause"), ("en", "hold")])
+def test_the_notice_is_plain(lang, word):
+    from macmon_core import notices
+    n = notices.compose("Aegis pressure", "Paused background work, memory was stalling", lang)
+    assert word in n.title and "2 minutes" in n.body

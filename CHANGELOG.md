@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added -- a crowded Linux workstation stays usable
-- **`aegis pressure --watch`** (`macmon_core/pressure.py`): every 5 seconds, heavy work started by coding agents (or already at nice 10+) moves to a low-weight group, and the biggest group is paused while the machine stalls on memory (2 minutes at most, the oldest group always runs). Never kills; `--undo` resumes everything. The guard only knew a few indexers and did nothing on a machine at load 90 with a full swap.
+- **`aegis pressure --watch`** (`macmon_core/pressure.py`): every 5 seconds, heavy work started by coding agents (or already at nice 10+) moves to a low-weight group, and the biggest group is paused while the machine stalls on memory (2 minutes at most, the oldest group always runs). It starts the machine's own clean-up unit when memory gets short (`--relief`) and says what it did in a notification. Never kills; `--undo` resumes everything. The guard only knew a few indexers and did nothing on a machine at load 90 with a full swap.
 - `packaging/linux/`: the user service, and `desktop-first.sh`, which puts the display server and the session ahead of everything else.
 
 ### Changed
