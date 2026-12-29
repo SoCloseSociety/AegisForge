@@ -25,9 +25,11 @@ needs something else: quick, and about GROUPS of processes. `aegis pressure
 
 WITH A JUDGE. Where another tool of the machine already decides what may wait,
 ``--judge PROGRAM`` makes this one the safety net. ``PROGRAM pausable UNIT`` is
-asked before every pause: 0 = declared as able to wait, paused as above; 1 = not
-declared, only when the machine is about to stop (``DIRE_*``), one group at a
-time; anything else, no program or no answer within ``JUDGE_S`` = never. The
+asked before every pause, and answers with an exit code AND a first line that
+agree: 0 ``declare`` = able to wait, paused as above; 10 ``non-declare`` = nobody
+said so, only when the machine is about to stop (``DIRE_*``), one group at a
+time; anything else = never. So a judge that crashes (code 1) or another program
+of the same name forbids, it never allows. The
 question is put as soon as memory gets short, and an answer serves ``FRESH_S``:
 when everything stalls it may be too late to start a program. As a last resort
 an answer of less than ``STALE_S`` still counts.
@@ -68,6 +70,7 @@ COOLDOWN_S = 120                    # a resumed group runs at least this long
 DIRE_RAM = 0.03                     # with a judge, what it takes to pause undeclared work: this little RAM...
 DIRE_FULL, DIRE_S = 25.0, 30        # ...or everything waiting for memory this much, for this long
 JUDGE_S = 2.0
+ANSWERS = {(0, "declare"): 0, (10, "non-declare"): 1}
 ASK_FULL, ASK_RAM = 5.0, 0.10       # from here the questions are put, before any pause is needed
 FRESH_S, STALE_S = 10, 30
 JUDGE_MAX = 4                       # groups asked about per step: a step must stay short
@@ -100,11 +103,12 @@ class Host:
     def verdict(self, unit: str) -> int | None:
         """0 = may wait, 1 = nobody said so, 2 = never; None = no answer."""
         try:
-            rc = subprocess.run([self.judge, "pausable", unit], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, timeout=JUDGE_S).returncode
+            r = subprocess.run([self.judge, "pausable", unit], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.DEVNULL, timeout=JUDGE_S)
         except (OSError, subprocess.SubprocessError):
             return None
-        return rc if rc in (0, 1) else 2
+        word = r.stdout.partition(b"\n")[0].decode("ascii", "replace").strip()
+        return ANSWERS.get((r.returncode, word), 2)
 
     def theirs(self, now: float) -> set[str]:
         """The groups the other tool holds right now."""

@@ -545,10 +545,29 @@ def test_the_log_names_the_program_and_never_its_arguments():
 def test_the_real_judge(tmp_path, monkeypatch):
     monkeypatch.setattr(pr, "JUDGE_S", 0.5)
     j = tmp_path / "judge"
-    j.write_text('#!/bin/sh\n[ "$1" = pausable ] || exit 9\ncase $2 in yes) exit 0;; no) exit 1;; slow) exec sleep 5;; *) exit 7;; esac\n')
+    j.write_text("""#!/bin/sh
+[ "$1" = pausable ] || exit 9
+case $2 in
+  yes) echo declare; echo more; exit 0;;
+  no) echo non-declare; exit 10;;
+  never) echo interdit; exit 2;;
+  crash) echo Traceback >&2; exit 1;;
+  crash-late) echo non-declare; exit 1;;
+  mute) exit 0;;
+  other) echo ok; exit 0;;
+  mixed) echo non-declare; exit 0;;
+  mixed2) echo declare; exit 10;;
+  second) echo; echo declare; exit 0;;
+  odd) printf '\\377declare'; exit 0;;
+  slow) exec sleep 5;;
+esac
+""")
     j.chmod(0o755)
     h = pr.Host(judge=str(j))
-    assert [h.verdict(u) for u in ("yes", "no", "never", "slow")] == [0, 1, 2, None]
+    got = {u: h.verdict(u) for u in ("yes", "no", "never", "crash", "crash-late", "mute", "other", "mixed", "mixed2", "second",
+                                     "odd", "slow")}
+    assert got.pop("yes") == 0 and got.pop("no") == 1 and got.pop("slow") is None
+    assert set(got.values()) == {2}, got
     assert pr.Host(judge=str(tmp_path / "absent")).verdict("yes") is None
 
 
