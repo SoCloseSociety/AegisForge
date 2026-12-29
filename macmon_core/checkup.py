@@ -28,7 +28,9 @@ def _security() -> dict:
         from . import security
         score, findings = security._security_checks()
         r = {"score": score, "findings": findings}
-    todo = [{"level": f["status"], "what": f"{f['name']}: {f['detail']}", "how": f.get("fix_hint") or "aegis security"}
+    # the evidence goes with the finding: a connection may be gone a second later
+    todo = [{"level": f["status"], "what": f"{f['name']}: {f['detail']}", "how": f.get("fix_hint") or "aegis security",
+             "items": [str(i) for i in f.get("items") or []][:5]}
             for f in r["findings"] if f["status"] in ("fail", "warn")]
     return {"score": r["score"], "summary": f"{r['score']}/100", "todo": todo}
 
@@ -38,7 +40,8 @@ def _health() -> dict:
     checks = health._run_all_checks()
     score = health._calculate_score(checks)
     todo = [{"level": c["status"], "what": f"{c['name']}: {c['detail']}", "how": c.get("fix_hint") or "aegis health"}
-            for c in checks if c["status"] in ("fail", "warn")]
+            for c in checks if c["status"] in ("fail", "warn")
+            and c["name"] != "Broken Startup Items"]           # the startup part names them
     return {"score": score, "summary": f"{score}/100", "todo": todo}
 
 
@@ -104,10 +107,15 @@ PARTS = (("security", "Security", _security), ("health", "Health", _health), ("c
 
 def report(parts=PARTS) -> dict:
     """{"parts": {key: {name, summary, seconds, ...}}, "todo": [...], "failed": [...]}, most serious first."""
+    from .utils import console
+
     def one(fn):
         t = time.monotonic()
+        said = console.capture()       # per thread: what a part prints must not land in the report
         try:
-            r = fn()
+            with said:
+                r = fn()
+            r["notes"] = [ln.strip() for ln in said.get().splitlines() if ln.strip()][:6]
         except Exception as e:  # noqa: BLE001
             r = {"error": f"{type(e).__name__}: {e}"[:200], "summary": "could not be read", "todo": []}
         r["seconds"] = round(time.monotonic() - t, 1)
@@ -126,8 +134,7 @@ def run_checkup(json_out: bool = False) -> int:
 
     from .utils import console
     if json_out:
-        with console.capture():
-            r = report()
+        r = report()
         print(json.dumps(r, default=str))
         return 1 if r["failed"] else 0
     with console.status("Looking at the whole machine, about a minute..."):
@@ -143,7 +150,12 @@ def run_checkup(json_out: bool = False) -> int:
     for x in r["todo"]:
         console.print(f"\n{marks[x['level']]}", end="  ")
         console.print(Text(x["what"]))
+        for i in x.get("items", []):
+            console.print(Text(f"    - {i}"))
         console.print(Text(f"    {x['how']}", style="dim"))
+    for p in r["parts"].values():
+        for n in p.get("notes", []):
+            console.print(Text(f"\n{p['name']}: {n}", style="dim"))
     if not r["todo"] and not r["failed"]:
         console.print("\n[green]Nothing to do.[/]")
     console.print("\n[dim]Nothing was changed.[/]")

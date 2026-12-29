@@ -156,6 +156,28 @@ def test_checkup_orders_by_seriousness_and_admits_a_failure():
     assert r["failed"] == ["c"] and "OSError" in r["parts"]["c"]["error"]
 
 
+def test_checkup_keeps_what_a_part_prints_out_of_the_json(capsys, monkeypatch):
+    import json
+
+    from macmon_core.utils import console
+
+    def talks():
+        console.print("Chrome is running")
+        return {"summary": "ok", "todo": []}
+    monkeypatch.setattr(checkup.report, "__defaults__", ((("a", "A", talks),),))
+    assert checkup.run_checkup(json_out=True) == 0
+    assert json.loads(capsys.readouterr().out)["parts"]["a"]["notes"] == ["Chrome is running"]
+
+
+def test_checkup_shows_the_evidence(monkeypatch):
+    from macmon_core import linux_security, security, windows_security
+    found = {"name": "Suspicious Connections", "status": "fail", "detail": "1 found", "items": ["PID 9 (x) -> port 4444"]}
+    for mod in (linux_security, windows_security):
+        monkeypatch.setattr(mod, "audit", lambda: {"score": 70, "findings": [found]})
+    monkeypatch.setattr(security, "_security_checks", lambda progress=None: (70, [found]))
+    assert checkup._security()["todo"][0]["items"] == ["PID 9 (x) -> port 4444"]
+
+
 @pytest.mark.parametrize("part", ["security", "startup"])
 def test_checkup_parts_read_this_system(part):
     r = checkup.report(tuple(p for p in checkup.PARTS if p[0] == part))
