@@ -85,6 +85,7 @@ public class DuplicatesActivity extends BaseActivity {
         if (groups.isEmpty() || chosen == null || chosen == groups.get(0)) return false;
         chosen = null;
         show(true);
+        sideTop();
         return true;
     }
 
@@ -104,7 +105,7 @@ public class DuplicatesActivity extends BaseActivity {
             if (!panes) detail(box, g);
             else {
                 ui.pick(box, g == chosen);
-                box.setOnClickListener(v -> { chosen = g; show(true); });
+                box.setOnClickListener(v -> { chosen = g; show(true); sideTop(); });
             }
             list.addView(box);
         }

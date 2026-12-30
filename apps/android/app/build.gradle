@@ -61,11 +61,14 @@ android {
     // needs Android is proven on the emulator.
     testOptions {
         unitTests.returnDefaultValues = true
+        unitTests.includeAndroidResources = true        // PlaceTest draws the real pages (Robolectric)
     }
 }
 
 dependencies {
     testImplementation "junit:junit:4.13.2"
+    // Android itself on the JVM, for the tests that need a real layout. Never in the APK.
+    testImplementation "org.robolectric:robolectric:4.14.1"
     // Real org.json for off-device tests: android.jar ships only a stub (it returns
     // null under returnDefaultValues), but the updater parses a JSON manifest, so
     // the parser is proven on the JVM. testImplementation only -> never in the APK,

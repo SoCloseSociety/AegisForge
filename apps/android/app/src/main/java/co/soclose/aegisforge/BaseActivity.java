@@ -50,6 +50,7 @@ abstract class BaseActivity extends Activity {
     private ScrollView scroll, scroll2;
     private AlertDialog dialog;
     private boolean panes;
+    private int place;      // counts the times something put the page back at its top
 
     /** Which door of the menu this page belongs to. */
     protected abstract int door();
@@ -138,6 +139,8 @@ abstract class BaseActivity extends Activity {
     private ScrollView scroller(View content, int l, int t, int r, int b) {
         ScrollView s = new ScrollView(this);
         s.setClipToPadding(false);
+        // Out of touch mode Android gives the focus to the first control, and the page would open down there.
+        s.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
         s.setPadding(ui.dp(l), ui.dp(t), ui.dp(r), ui.dp(b));
         s.addView(content);
         return s;
@@ -180,7 +183,8 @@ abstract class BaseActivity extends Activity {
             body.addView(scroll, new LinearLayout.LayoutParams(fill, 0, 1f));
         }
         final ScrollView s1 = scroll, s2 = scroll2;
-        s1.post(() -> { s1.scrollTo(0, y); if (s2 != null) s2.scrollTo(0, y2); });
+        final int before = place;
+        s1.post(() -> { if (before != place) return; s1.scrollTo(0, y); if (s2 != null) s2.scrollTo(0, y2); });
 
         LinearLayout root = new LinearLayout(this);
         root.setBackgroundColor(getColor(R.color.ground));
@@ -236,9 +240,28 @@ abstract class BaseActivity extends Activity {
         return d;
     }
 
+    /** A page opens at its top. Home stays alive under the others: a door gives it a new intent
+     *  (Back does not, so Back finds the page where it was left). */
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent.getAction() == null) toTop();        // a door, not the launcher nor an update's report
+    }
+
+    private void toTop() {
+        place++;
+        if (scroll != null) scroll.scrollTo(0, 0);
+        sideTop();
+    }
+
+    /** Something else was chosen in the list: its detail starts at the top, the list does not move. */
+    protected final void sideTop() {
+        if (scroll2 != null) scroll2.scrollTo(0, 0);
+    }
+
     /** Open a door. Back always leads home first, then out. */
     protected void go(int i) {
-        if (i == door()) { scroll.smoothScrollTo(0, 0); return; }
+        if (i == door()) { toTop(); return; }
         startActivity(new Intent(this, PAGES[i])
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
         overridePendingTransition(0, 0);

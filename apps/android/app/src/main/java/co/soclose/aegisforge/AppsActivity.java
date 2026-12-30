@@ -69,6 +69,7 @@ public class AppsActivity extends BaseActivity {
         if (rows.isEmpty() || chosen == null || chosen.equals(rows.get(0).pkg)) return false;
         chosen = null;
         render(true);
+        sideTop();
         return true;
     }
 
@@ -85,7 +86,7 @@ public class AppsActivity extends BaseActivity {
             if (!panes) c.addView(buttons(r, false), ui.lp(-1, -2, 10));
             else {
                 ui.pick(c, r == open);
-                c.setOnClickListener(v -> { chosen = r.pkg; render(true); });
+                c.setOnClickListener(v -> { chosen = r.pkg; render(true); sideTop(); });
             }
             list.addView(c);
         }

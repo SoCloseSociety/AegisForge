@@ -108,6 +108,7 @@ public class MainActivity extends BaseActivity {
     @Override protected boolean stepBack() {
         if (chosen <= P_BATTERY) return false;
         choose(P_BATTERY);
+        sideTop();
         return true;
     }
 
@@ -125,7 +126,7 @@ public class MainActivity extends BaseActivity {
             t.addView(glyphs[i], ui.lp(-1, -2, 8));
             values[i] = one(ui.strong("--", 17), 12, 18);
             t.addView(values[i], ui.lp(-1, -2, 8));
-            t.setOnClickListener(v -> choose(k));
+            t.setOnClickListener(v -> { choose(k); sideTop(); });
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1f);
             if (i > first) p.setMarginStart(ui.dp(8));
             r.addView(t, p);
