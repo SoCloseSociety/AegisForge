@@ -506,6 +506,18 @@ def pressure(
                                   install=True if install else False if uninstall else None))
 
 
+@app.command()
+def relief(
+    scan: bool = typer.Option(False, "--scan", help="Say what would be closed, close nothing"),
+    json_out: bool = typer.Option(False, "--json", help="JSON output"),
+    install: bool = typer.Option(False, "--install", help="Run by itself every two minutes (Linux)"),
+    uninstall: bool = typer.Option(False, "--uninstall", help="Stop running by itself"),
+):
+    """Give memory back: close the Gradle and Kotlin build servers nobody uses any more."""
+    from macmon_core.relief import run_relief
+    raise typer.Exit(run_relief(scan=scan, json_out=json_out, install=True if install else False if uninstall else None))
+
+
 # ── Phone settings over adb ─────────────────────────────────────────────
 
 @app.command()

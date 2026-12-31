@@ -126,6 +126,17 @@ def test_stall_pauses_the_biggest_and_never_the_oldest():
     assert h.did("freeze") == ["big.scope", "small.scope"]
 
 
+def test_a_big_group_that_does_nothing_is_paused_after_one_that_works():
+    """An idle build server of 4 GB was paused first, 40 times a day, and it relieved nothing."""
+    h = Fake(slice_of(("old.scope", "python", 1, 1), ("idle.scope", "java", 5e9, 2), ("busy.scope", "node", 1e9, 3)))
+    reg = pr.Regulator(h)
+    for i in range(4):
+        h.mem = STALL if i >= 2 else OK
+        h.procs[22]["ticks"] += 100
+        reg.step(1000.0 + i * 5)
+    assert h.did("freeze") == ["busy.scope", "idle.scope"]
+
+
 def test_no_pause_without_a_stall_even_with_a_full_swap():
     h = two(mem={"full": 0.0, "ram": .3, "swap": 0.0})
     run(pr.Regulator(h), 5)

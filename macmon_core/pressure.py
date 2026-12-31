@@ -9,7 +9,8 @@ needs something else: quick, and about GROUPS of processes. `aegis pressure
      nice >= 10) is moved, running, into a low-weight systemd slice. It keeps
      every idle core and gives way as soon as the desktop wants one.
   2. PAUSE. When the machine stalls on memory, the biggest group of that slice
-     is frozen (cgroup freezer), one per step. The oldest group is never
+     is frozen (cgroup freezer), one per step, those that work before those
+     that do nothing. The oldest group is never
      frozen, so work always goes on. A pause ends when memory is back, after
      ``PAUSE_MAX_S`` at the latest, and whenever the regulator stops.
   3. CLEAN UP AND TELL. When memory gets short it starts the machine's own
@@ -60,6 +61,7 @@ WEIGHT = 10
 TICK_S = 5.0
 SUSTAIN = 3               # ticks a tree must stay heavy before it is moved
 HOT_CORES = 0.7
+IDLE_CORES = 0.01         # a group under this does nothing: an idle build server ticks at 0.002
 BIG_RSS = 1.5e9
 FULL_HIGH, FULL_LOW = 10.0, 3.0     # % of the last 10 s every task waited for memory
 FREE_MIN = 0.05                     # RAM available AND swap free under this share: pause as well
@@ -483,10 +485,13 @@ class Regulator:
 
             def weight(u):
                 return sum(procs[p]["rss"] for p in units[u])
+
+            def rank(u):        # pausing a group that does nothing relieves nothing, however big: it comes last
+                return sum(cores.get(p, 0) for p in units[u]) >= IDLE_CORES, weight(u)
             if judge:
-                self._ask(can, weight, now)
+                self._ask(can, rank, now)
         if stalled:
-            u = self._choose(can, weight, m, now)
+            u = self._choose(can, rank, m, now)
             if u and self._others(u):           # frozen by someone else while the judge was answering
                 self.forced.discard(u)
                 u = None
