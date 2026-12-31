@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`aegis relief`** (`macmon_core/relief.py`): closes the Gradle and Kotlin build servers nobody uses any more. They hold gigabytes for hours, and the next build starts a new one by itself. One goes only when nobody is connected to it and it did nothing for 30 minutes (10 when memory is short); editors, terminals, AI sessions, browsers and emulators are never looked at. `--install` runs it every two minutes on Linux.
 - **The pressure regulator runs on macOS and Windows** (`macmon_core/pressure_host.py`), with the same rules: work started by a coding agent gets a lower priority, the biggest group is suspended while the system reports a memory shortage (2 minutes at most) and then goes on. What is suspended is written down first, so a crash still ends in a resume. Tried on a real Mac and a real Windows PC.
 - `aegis pressure --install` starts it now and at every login on the three systems, `--uninstall` stops it and resumes everything.
 - **`aegis memory`** (`macmon_core/memory.py`): who holds the memory by application, windows and AI sessions included, with shared pages divided and swap counted (Linux). It names what an ended AI session left behind, and emulators, test browsers, build daemons and development servers that do nothing. It closes nothing.
@@ -30,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `aegis gc` skips a cache that a running program uses (Linux).
 
 ### Fixed
+- The pressure regulator paused the biggest group even when it did nothing, an idle build server most of the time, which relieved nothing. Groups that work are now paused first.
 - The page used up to a whole processor core: endless animations repainted the window 60 times a second. An alert now moves three times and stays, and nothing moves in a window that is hidden, in the background or left alone for a minute.
 - `aegis gc` did not see the recent commits of a git worktree and could call its dependencies unused.
 - macOS: a full clean offered the cache of a browser that was open, alone or inside its parent folder. It is now left alone and reported, and a browser started after the scan is skipped.

@@ -21,8 +21,8 @@ uvx --from git+https://github.com/SoCloseSociety/AegisForge aegis gc --scan
   <img src="https://img.shields.io/badge/macOS-12%2B-575ECF?style=flat-square&logo=apple&logoColor=white" alt="macOS 12+">
   <img src="https://img.shields.io/badge/Windows%20%7C%20Linux-core-575ECF?style=flat-square" alt="Windows and Linux core support">
   <img src="https://img.shields.io/badge/license-MIT-575ECF?style=flat-square" alt="License">
-  <img src="https://img.shields.io/badge/modules-40-575ECF?style=flat-square" alt="40 modules">
-  <img src="https://img.shields.io/badge/commands-36-575ECF?style=flat-square" alt="36 commands">
+  <img src="https://img.shields.io/badge/modules-40-575ECF?style=flat-square" alt="41 modules">
+  <img src="https://img.shields.io/badge/commands-37-575ECF?style=flat-square" alt="37 commands">
   <img src="https://img.shields.io/badge/telemetry-none-brightgreen?style=flat-square" alt="No telemetry">
   <img src="https://img.shields.io/badge/cost-$0-brightgreen?style=flat-square" alt="Zero Cost">
 </p>
@@ -49,7 +49,7 @@ uvx --from git+https://github.com/SoCloseSociety/AegisForge aegis gc --scan
 
 If you have ever searched for *"how to clean my Mac"*, *"free CCleaner alternative for macOS"*, *"free up disk space on Mac"*, *"why is my Mac slow"*, or *"macOS system monitor CLI"* -- this is the tool, and it never phones home.
 
-**36 commands** · **40 modules** · **Live dashboard** · **Sentinel always-on watchdog** · **Keyboard shortcuts that execute real actions** · **Autopilot daemon** · **Thermal management** · **Security &amp; malware scanner** · **Docker manager** · **100% local, zero telemetry**
+**37 commands** · **41 modules** · **Live dashboard** · **Sentinel always-on watchdog** · **Keyboard shortcuts that execute real actions** · **Autopilot daemon** · **Thermal management** · **Security &amp; malware scanner** · **Docker manager** · **100% local, zero telemetry**
 
 ### Why developers pick AegisForge
 
@@ -448,6 +448,7 @@ aegis --help
 | `aegis phone` | Android phone: battery and settings, as a plan (changes nothing) |
 | `aegis phone --apply` | Apply the recommended settings, each one re-read (`--undo` puts them back) |
 | `aegis pressure --install` | Heavy background work gives way to your apps and waits when memory runs out, now and at every login (`--uninstall` stops it) |
+| `aegis relief` | Give memory back: close the Gradle and Kotlin build servers nobody uses (`--scan` only says which, `--install` runs it every two minutes on Linux) |
 | `aegis docker` | Docker overview |
 | `aegis docker --prune` | Docker cleanup, each step asked for (even with `-y`) |
 | `aegis docker --scan` | Docker security audit |
@@ -686,7 +687,7 @@ the default below.
 ## Architecture
 
 ```
-macmon.py                CLI router (typer, 36 commands; the `aegis` command, historical file name)
+macmon.py                CLI router (typer, 37 commands; the `aegis` command, historical file name)
 macmon_core/
   dashboard.py           Live TUI (rich) -- 12 panels, keyboard shortcuts
   sentinel.py            Sentinel: 60s sampler, alerts, auto-remediation
