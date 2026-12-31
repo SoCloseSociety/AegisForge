@@ -181,3 +181,9 @@ def test_the_timer_runs_this_engine():
     assert "ExecStart=/usr/local/bin/aegis relief\n" in u["aegis-relief.service"]
     assert 'Environment="AEGIS_ENGINE=/home/x/engine 100%%"' in u["aegis-relief.service"]
     assert "OnUnitActiveSec=2min" in u["aegis-relief.timer"]
+
+
+@pytest.mark.parametrize("name", ["claude", "claude.exe", "codex.exe"])
+def test_an_ai_session_is_protected_by_all_its_names(name):
+    from macmon_core import aegis
+    assert name in aegis._NEVER_TOUCH_NAME_EXACT

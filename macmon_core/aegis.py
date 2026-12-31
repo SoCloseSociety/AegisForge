@@ -350,7 +350,7 @@ _NEVER_TOUCH_CMD = (
     "com.docker", "docker", "colima", "limactl", "qemu",
     "virtualization", "vmware", "parallels",           # VMs + containers
 )
-_NEVER_TOUCH_NAME_EXACT = {"sh", "zsh", "bash", "fish", "login", "tmux", "screen", "claude", "codex", "ollama", "utm",
+_NEVER_TOUCH_NAME_EXACT = {"sh", "zsh", "bash", "fish", "login", "tmux", "screen", "claude", "claude.exe", "codex", "codex.exe", "ollama", "utm",
                            # an operation in progress: cutting it can corrupt a repo, a copy, a package
                            # database or a server's data, so it always needs an explicit override
                            "git", "ssh", "scp", "sftp", "rsync", "rclone", "adb", "fastboot",
