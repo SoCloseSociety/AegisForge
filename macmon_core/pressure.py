@@ -183,7 +183,7 @@ class Host:
                        self.read(f"/proc/{d}/cgroup").strip().rpartition("::")[2])
             self.kept[pid] = old
             cmd = old[1]
-            out[pid] = {"ppid": int(st[1]), "cmd": cmd, "name": os.path.basename(cmd.split(" ")[0]).lstrip("-"),
+            out[pid] = {"ppid": int(st[1]), "cmd": cmd, "name": program(cmd),
                         "nice": int(st[16]), "ticks": int(st[11]) + int(st[12]), "rss": int(st[21]) * page,
                         "start": int(st[19]), "cg": old[2]}
         return out
@@ -279,6 +279,13 @@ class Host:
                 fh.write(str(OOM_ADJ))
         except (OSError, ValueError):
             pass
+
+
+def program(cmd: str) -> str:
+    """The program's name. An AI session has several: ``claude``, ``claude.exe`` (npm, on Linux too), ``node .../claude-code/cli.js``."""
+    first, _, rest = cmd.partition(" ")
+    n = os.path.basename(first).lstrip("-").removesuffix(".exe")
+    return "claude" if n in ("node", "bun") and "/@anthropic-ai/claude-code/" in rest.partition(" ")[0] else n
 
 
 def unit_of(cg: str) -> str:
@@ -457,7 +464,8 @@ class Regulator:
         for pid, p in procs.items():
             if f"/{self.h.slice}/" in p["cg"]:
                 units.setdefault(unit_of(p["cg"]), []).append(pid)
-                self.h.expendable(pid)
+                if p["name"] not in AGENTS:         # an AI session is never the first to go
+                    self.h.expendable(pid)
         self.first = {u: self.first.get(u, min(procs[p]["start"] for p in ps)) for u, ps in units.items()}
         self.thawed = {u: t for u, t in self.thawed.items() if u in units}
         for u in [u for u in self.frozen if u not in units]:

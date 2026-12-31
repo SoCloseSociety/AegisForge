@@ -153,6 +153,22 @@ def test_stall_pauses_the_biggest_and_never_the_oldest():
     assert h.did("freeze") == ["big.scope", "small.scope"]
 
 
+@pytest.mark.parametrize("cmd,name", [
+    ("claude --resume", "claude"), ("/usr/bin/claude", "claude"), ("-zsh", "zsh"), ("node server.js", "node"),
+    ("/usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe --session-id 1", "claude"),
+    ("node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js -p x", "claude"),
+    ("node build.js /home/x/@anthropic-ai/claude-code/", "node")])
+def test_an_ai_session_is_known_by_all_its_names(cmd, name):
+    assert pr.program(cmd) == name
+
+
+def test_an_ai_session_already_in_the_slice_is_never_paused_nor_the_first_to_go(tmp_path):
+    """Seen on a real machine: `claude.exe`, moved with the work it had started, was paused twice in an hour."""
+    h = Fake(slice_of(("old.scope", "python", 1, 1), ("agent.scope", pr.program("/x/claude.exe -p"), 9e9, 2)), STALL)
+    run(pr.Regulator(h), 5)
+    assert h.did("freeze") == [] and h.did("oom") and 21 not in h.did("oom")
+
+
 def test_a_big_group_that_does_nothing_is_paused_after_one_that_works():
     """An idle build server of 4 GB was paused first, 40 times a day, and it relieved nothing."""
     h = Fake(slice_of(("old.scope", "python", 1, 1), ("idle.scope", "java", 5e9, 2), ("busy.scope", "node", 1e9, 3)))
