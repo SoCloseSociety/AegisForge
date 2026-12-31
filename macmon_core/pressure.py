@@ -72,6 +72,7 @@ COOLDOWN_S = 120                    # a resumed group runs at least this long
 DIRE_RAM = 0.03                     # with a judge, what it takes to pause undeclared work: this little RAM...
 DIRE_FULL, DIRE_S = 25.0, 30        # ...or everything waiting for memory this much, for this long
 JUDGE_S = 2.0
+SYSTEMD_S = 3.0                     # systemd answers late on a stalled machine: the step must go on without it
 ANSWERS = {(0, "declare"): 0, (10, "non-declare"): 1}
 ASK_FULL, ASK_RAM = 5.0, 0.10       # from here the questions are put, before any pause is needed
 FRESH_S, STALE_S = 10, 30
@@ -204,9 +205,15 @@ class Host:
         import signal
         os.kill(pid, signal.SIGTERM)
 
+    def _run(self, *argv) -> bool:
+        """True when it succeeded in time. A slow or missing program is a no, never an exception."""
+        try:
+            return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=SYSTEMD_S).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
     def _systemctl(self, *a) -> bool:
-        return subprocess.run(["systemctl", "--user", *a], stdin=subprocess.DEVNULL, capture_output=True,
-                              timeout=10).returncode == 0
+        return self._run("systemctl", "--user", *a)
 
     def prepare(self):
         self._systemctl("start", self.slice)
@@ -221,8 +228,7 @@ class Host:
                 "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))", unit, "fail",
                 "4", "Slice", "s", self.slice, "PIDs", "au", str(len(pids)), *map(str, pids),
                 "CPUWeight", "t", str(WEIGHT), "CollectMode", "s", "inactive-or-failed", "0"]
-        r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
-        return unit if r.returncode == 0 else None
+        return unit if self._run(*argv) else None
 
     def group(self, unit: str) -> str:
         """The unit's cgroup folder. A dash in a slice name nests: a-b.slice lives in a.slice."""
@@ -430,7 +436,7 @@ class Regulator:
             kids.setdefault(p["ppid"], []).append(pid)
 
         # 1. demote
-        streak = {}
+        streak, refused = {}, False
         for r in roots(procs, self.h.slice):
             t = [p for p in tree(r, kids) if f"/{self.h.slice}/" not in procs[p]["cg"]]
             use, rss = sum(cores.get(p, 0) for p in t), sum(procs[p]["rss"] for p in t)
@@ -438,10 +444,10 @@ class Regulator:
                 continue
             key = (r, procs[r]["start"])
             streak[key] = self.streak.get(key, 0) + 1
-            if streak[key] >= SUSTAIN:
+            if streak[key] >= SUSTAIN and not refused:      # after a refusal the others wait: a pause may be urgent
                 unit = self.h.demote(t, f"{r}-{procs[r]['start']}")
                 if not unit:
-                    streak[key] = 0         # a process ended meanwhile: try again later
+                    streak[key], refused = 0, True      # a process ended, or systemd is slow: try again later
                 self._say("demote" if unit else "error", now, unit=unit, pid=r, name=procs[r]["name"], n=len(t),
                           cores=round(use, 1), rss_mb=int(rss / 1e6))
         self.streak = streak
@@ -469,8 +475,6 @@ class Regulator:
         self.since = (self.since or now) if stalled else None
         self.dire = (self.dire or now) if m["full"] >= DIRE_FULL else None
         theirs = self.h.theirs(now) if getattr(self.h, "peer", "") else set()
-        if (stalled or m["full"] >= STRAIN) and self._due("relief", RELIEF_S, now) and self.h.relief():
-            self._say("relief", now, full=m["full"], ram=round(m["ram"], 3), swap=round(m["swap"], 3))
         for u, t in list(self.frozen.items()):
             if now < t:                         # a pause of the future would never end
                 self.resume(u, now, "the clock went back")
@@ -511,6 +515,9 @@ class Regulator:
         elif self.calm >= CALM_TICKS and set(self.frozen) - theirs:
             self.resume(min(set(self.frozen) - theirs, key=self.frozen.get), now, "memory is back")
             self.calm = 0
+        # last: it may take seconds, and the pause must not wait for it
+        if (stalled or m["full"] >= STRAIN) and self._due("relief", RELIEF_S, now) and self.h.relief():
+            self._say("relief", now, full=m["full"], ram=round(m["ram"], 3), swap=round(m["swap"], 3))
 
 
 # ── the command ──────────────────────────────────────────────────────────

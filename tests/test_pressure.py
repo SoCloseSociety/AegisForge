@@ -96,6 +96,33 @@ def test_a_failed_move_is_tried_again_later():
     assert len(h.did("demote")) == 2
 
 
+def test_after_a_refusal_the_other_moves_wait_for_the_next_step():
+    h = Fake({10: proc(1, "claude"), 11: proc(10, "python", rss=2e9), 12: proc(10, "node", rss=2e9)})
+    h.moves = False
+    reg = pr.Regulator(h)
+    t = run(reg, pr.SUSTAIN)
+    assert h.did("demote") == [[11]]
+    run(reg, 1, t)
+    assert h.did("demote") == [[11], [12]]
+
+
+def test_the_pause_comes_before_the_clean_up():
+    h = two()
+    run(pr.Regulator(h), 1)
+    kinds = [k for k, _ in h.calls]
+    assert kinds.index("freeze") < kinds.index("relief")
+
+
+@pytest.mark.parametrize("why", [pr.subprocess.TimeoutExpired("systemctl", 3), FileNotFoundError("systemctl")])
+def test_a_slow_or_missing_systemd_is_a_no_never_a_lost_step(monkeypatch, why):
+    def late(*a, **kw):
+        raise why
+    monkeypatch.setattr(pr.subprocess, "run", late)
+    h = pr.Host(relief="clean.service")
+    assert h.relief() is False and h.demote([1], "x") is None
+    h.prepare()
+
+
 def test_processor_use_counts_too():
     h = Fake({10: proc(1, "claude"), 11: proc(10, "pytest")})
     reg = pr.Regulator(h)
