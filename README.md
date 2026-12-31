@@ -448,7 +448,7 @@ aegis --help
 | `aegis phone` | Android phone: battery and settings, as a plan (changes nothing) |
 | `aegis phone --apply` | Apply the recommended settings, each one re-read (`--undo` puts them back) |
 | `aegis pressure --install` | Heavy background work gives way to your apps and waits when memory runs out, now and at every login (`--uninstall` stops it) |
-| `aegis relief` | Give memory back: close the Gradle and Kotlin build servers nobody uses (`--scan` only says which, `--install` runs it every two minutes on Linux) |
+| `aegis relief` | Give memory back: close the Gradle and Kotlin build servers nobody uses (`--scan` only says which, `--install` runs it every two minutes on Linux and Windows) |
 | `aegis docker` | Docker overview |
 | `aegis docker --prune` | Docker cleanup, each step asked for (even with `-y`) |
 | `aegis docker --scan` | Docker security audit |

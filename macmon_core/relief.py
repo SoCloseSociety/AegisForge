@@ -17,7 +17,7 @@ One is closed only when ALL of this holds:
 It is asked to stop (SIGTERM), never forced. An editor, a terminal, an AI
 session, a browser, an emulator or a database is never looked at.
 
-`aegis relief --install` runs a pass every two minutes (Linux, systemd user timer).
+`aegis relief --install` runs a pass every two minutes (a systemd user timer on Linux, a scheduled task on Windows).
 """
 from __future__ import annotations
 
@@ -237,12 +237,45 @@ def units(cmd: list[str], engine: str = "") -> dict[str, str]:
                              "OnUnitActiveSec=2min\nAccuracySec=15s\n\n[Install]\nWantedBy=timers.target\n"}
 
 
+def task_xml(cmd: list[str], user: str) -> str:
+    """Windows: the sentinel's task, every two minutes instead of one."""
+    from . import sentinel
+    return sentinel._task_xml(cmd, user).replace("<Interval>PT1M</Interval>", "<Interval>PT2M</Interval>")
+
+
+def _windows(on: bool) -> tuple[bool, str]:
+    from . import sentinel
+    from .platform_compat import system_exe
+    exe = system_exe("schtasks.exe")
+    if not on:
+        r = sentinel._run([exe, "/delete", "/tn", UNIT, "/f"])
+        return r.returncode == 0, (r.stderr or "").strip()
+    cmd = sentinel._sample_cmd()
+    if not cmd:
+        return False, "no aegis command to start"
+    domain, name = os.environ.get("USERDOMAIN", ""), os.environ.get("USERNAME", "")
+    MACMON_DIR.mkdir(parents=True, exist_ok=True)
+    f = MACMON_DIR / f".relief-task.{os.getpid()}.xml"
+    try:
+        f.write_text(task_xml(sentinel._prefer_pythonw(cmd[:-2] + ["relief"]), f"{domain}\\{name}" if domain and name else name),
+                     encoding="utf-16")
+        r = sentinel._run([exe, "/create", "/tn", UNIT, "/xml", str(f), "/f"])
+    finally:
+        f.unlink(missing_ok=True)
+    return r.returncode == 0, (r.stderr or "").strip()
+
+
 def schedule(on: bool) -> tuple[bool, str]:
     from pathlib import Path
 
     from . import sentinel
+    if sys.platform == "win32":
+        try:
+            return _windows(on)
+        except OSError as e:
+            return False, str(e)
     if not sys.platform.startswith("linux"):
-        return False, "The automatic pass needs systemd (Linux). `aegis relief` works here, run by hand."
+        return False, "The automatic pass exists on Linux and Windows. `aegis relief` works here, run by hand."
     folder = Path.home() / ".config/systemd/user"
     try:
         if not on:

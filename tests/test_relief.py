@@ -187,3 +187,12 @@ def test_the_timer_runs_this_engine():
 def test_an_ai_session_is_protected_by_all_its_names(name):
     from macmon_core import aegis
     assert name in aegis._NEVER_TOUCH_NAME_EXACT
+
+
+def test_the_windows_task_runs_every_two_minutes_as_the_user():
+    import xml.etree.ElementTree as ET
+    x = relief.task_xml(["C:\\A & B\\pythonw.exe", "C:\\A & B\\macmon.py", "relief"], "PC\\dev")
+    root = ET.fromstring(x.split("?>", 1)[1])
+    text = {e.tag.rpartition("}")[2]: e.text for e in root.iter()}
+    assert text["Interval"] == "PT2M" and text["UserId"] == "PC\\dev" and text["RunLevel"] == "LeastPrivilege"
+    assert text["Command"] == "C:\\A & B\\pythonw.exe" and text["Arguments"].endswith("relief")

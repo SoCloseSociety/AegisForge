@@ -510,7 +510,7 @@ def pressure(
 def relief(
     scan: bool = typer.Option(False, "--scan", help="Say what would be closed, close nothing"),
     json_out: bool = typer.Option(False, "--json", help="JSON output"),
-    install: bool = typer.Option(False, "--install", help="Run by itself every two minutes (Linux)"),
+    install: bool = typer.Option(False, "--install", help="Run by itself every two minutes (Linux, Windows)"),
     uninstall: bool = typer.Option(False, "--uninstall", help="Stop running by itself"),
 ):
     """Give memory back: close the Gradle and Kotlin build servers nobody uses any more."""
