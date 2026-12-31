@@ -12,7 +12,7 @@ from macmon_core import relief
 
 GRADLE = "org.gradle.launcher.daemon.bootstrap.GradleDaemon"
 KOTLIN = "org.jetbrains.kotlin.daemon.KotlinCompileDaemon"
-posix = pytest.mark.skipif(sys.platform == "win32", reason="argv[0] cannot be chosen on Windows")
+linux = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Python cannot pass for java: it renames itself on macOS, and Windows has no argv[0]")
 
 
 def test_a_server_is_recognised_by_its_main_class_only():
@@ -132,7 +132,7 @@ def test_what_cannot_be_read_is_kept(fake):
     assert passes(fake, 60)[2][0]["why"] == "not readable" and not fake.ended
 
 
-@posix
+@linux
 def test_for_real_only_the_idle_server_ends(tmp_path, monkeypatch):
     """Real processes: an idle server, one with a client, an editor and an AI session quoting its name."""
     code = ("import socket,sys,time\ns=socket.create_server(('127.0.0.1',0))\n"
