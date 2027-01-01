@@ -373,7 +373,7 @@ def test_unfinished_work_keeps_its_dependencies(home, monkeypatch):
         pytest.skip("no git")
     old = time.time() - 60 * 86400
     tree = {"node_modules": [], "venvs": [], "pycache": [], "complete": True}
-    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    git = ["git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "user.name=t", "-c", "user.email=t@example.com"]
     for name in ("done", "draft"):
         p = home / "Projects" / name
         for f in ("package.json", "node_modules/a/index.js", ".venv/bin/python"):
