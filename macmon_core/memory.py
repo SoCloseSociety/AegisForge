@@ -20,6 +20,7 @@ import time
 
 import psutil
 
+from .platform_compat import IS_MAC
 from .utils import format_size
 
 GONE = (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSError)
@@ -79,6 +80,8 @@ def application(p: dict, procs: dict[int, dict]) -> str:
 
 def _held(p: psutil.Process) -> tuple[int, bool]:
     """(bytes that would come back, exact?)"""
+    if IS_MAC:          # the exact figure walks every memory region there and may never end, with the whole interpreter held
+        return p.memory_info().rss, False
     try:
         f = p.memory_full_info()
         if hasattr(f, "pss"):

@@ -57,6 +57,17 @@ def test_idle_needs_age_silence_and_size():
     assert [x["pid"] for x in r["idle"]] == [1]
 
 
+def test_a_mac_is_never_asked_for_the_exact_figure(monkeypatch):
+    class P:
+        def memory_info(self):
+            return type("M", (), {"rss": 7})()
+
+        def memory_full_info(self):
+            raise AssertionError("hangs on macOS")
+    monkeypatch.setattr(memory, "IS_MAC", True)
+    assert memory._held(P()) == (7, False)
+
+
 def test_the_real_machine_is_read():
     r = memory.report(0.1)
     assert r["apps"] and sum(a["count"] for a in r["apps"]) > 1

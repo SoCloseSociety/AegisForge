@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `aegis gc` skips a cache that a running program uses (Linux).
 
 ### Fixed
+- `aegis memory` could hang for ever on macOS: the exact figure of a process is no longer asked there, the resident size is shown and said as such.
 - **The pressure regulator could pause an AI session** started as `claude.exe` (the npm package, on Linux too) or through Node: only `claude` was known. Every name is recognised now, in the group it already sits in as well.
 - The pressure regulator paused the biggest group even when it did nothing, an idle build server most of the time, which relieved nothing. Groups that work are now paused first.
 - The page used up to a whole processor core: endless animations repainted the window 60 times a second. An alert now moves three times and stays, and nothing moves in a window that is hidden, in the background or left alone for a minute.
