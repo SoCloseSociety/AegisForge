@@ -31,6 +31,43 @@ def _hermetic_linux_sampler(monkeypatch):
     monkeypatch.setattr(notices, "show", lambda n, os_name=None, run=None: real_show(n, os_name, run) if run else False)
 
 
+STUCK_AFTER = float(os.environ.get("AEGIS_STUCK_AFTER", 120))
+_running = {"test": None, "since": 0.0}
+
+
+def pytest_configure(config):
+    """On GitHub, a test that never ends is named, with the line it waits on,
+    and the job stops: it used to burn the six-hour limit and say nothing."""
+    if not os.environ.get("GITHUB_ACTIONS"):
+        return
+    import threading
+    out = os.dup(1)                                  # the real output: a running test has its own captured
+    main = threading.main_thread().ident
+
+    def watch():
+        import time
+        import traceback
+        while True:
+            time.sleep(min(5, STUCK_AFTER / 2))
+            test, since = _running["test"], _running["since"]
+            if test and time.monotonic() - since > STUCK_AFTER:
+                stack = "".join(traceback.format_stack(sys._current_frames()[main])[-6:])
+                text = f"{test}\nstuck for {STUCK_AFTER:.0f} s\n{stack[-1500:]}"
+                os.write(out, ("\n::error title=stuck test::" + text.replace("%", "%25").replace("\n", "%0A") + "\n").encode())
+                os._exit(1)
+
+    threading.Thread(target=watch, daemon=True, name="stuck-test-watch").start()
+
+
+def pytest_runtest_logstart(nodeid, location):
+    import time
+    _running.update(test=nodeid, since=time.monotonic())
+
+
+def pytest_runtest_logfinish(nodeid, location):
+    _running["test"] = None
+
+
 def pytest_terminal_summary(terminalreporter):
     """On GitHub, show each failure on the run's page: reading the log needs an account."""
     if not os.environ.get("GITHUB_ACTIONS"):
