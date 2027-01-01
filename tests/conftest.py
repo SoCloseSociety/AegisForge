@@ -32,40 +32,47 @@ def _hermetic_linux_sampler(monkeypatch):
 
 
 STUCK_AFTER = float(os.environ.get("AEGIS_STUCK_AFTER", 120))
-_running = {"test": None, "since": 0.0}
+_stuck = None
+
+
+def _watch(where):
+    """Python's own timer, not a thread of ours: it still fires when a call holds the whole interpreter."""
+    import faulthandler
+    if _stuck is None:
+        return
+    _stuck.seek(0)
+    _stuck.truncate()
+    _stuck.write(where + "\n")
+    _stuck.flush()
+    faulthandler.dump_traceback_later(STUCK_AFTER, exit=True, file=_stuck)
 
 
 def pytest_configure(config):
     """On GitHub, a test that never ends is named, with the line it waits on,
-    and the job stops: it used to burn the six-hour limit and say nothing."""
-    if not os.environ.get("GITHUB_ACTIONS"):
+    and the job stops: it used to burn the six-hour limit and say nothing.
+    The next step of the workflow shows the file on the run's page."""
+    global _stuck
+    path = os.environ.get("AEGIS_STUCK_FILE")
+    if not path:
         return
-    import threading
-    out = os.dup(1)                                  # the real output: a running test has its own captured
-    main = threading.main_thread().ident
+    import atexit
+    import faulthandler
+    _stuck = open(path, "w+", encoding="utf-8")
 
-    def watch():
-        import time
-        import traceback
-        while True:
-            time.sleep(min(5, STUCK_AFTER / 2))
-            test, since = _running["test"], _running["since"]
-            if test and time.monotonic() - since > STUCK_AFTER:
-                stack = "".join(traceback.format_stack(sys._current_frames()[main])[-6:])
-                text = f"{test}\nstuck for {STUCK_AFTER:.0f} s\n{stack[-1500:]}"
-                os.write(out, ("\n::error title=stuck test::" + text.replace("%", "%25").replace("\n", "%0A") + "\n").encode())
-                os._exit(1)
-
-    threading.Thread(target=watch, daemon=True, name="stuck-test-watch").start()
+    def over():
+        faulthandler.cancel_dump_traceback_later()
+        _stuck.close()
+        os.unlink(path)
+    atexit.register(over)
+    _watch("before the first test")
 
 
 def pytest_runtest_logstart(nodeid, location):
-    import time
-    _running.update(test=nodeid, since=time.monotonic())
+    _watch(nodeid)
 
 
 def pytest_runtest_logfinish(nodeid, location):
-    _running["test"] = None
+    _watch("after " + nodeid)
 
 
 def pytest_terminal_summary(terminalreporter):

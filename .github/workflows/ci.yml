@@ -87,9 +87,17 @@ jobs:
       # Runs on all three OSes, so it also proves the tests themselves are portable.
       - name: Run test suite
         timeout-minutes: 20        # the suite takes about two; a stuck one used to hold a Mac for six hours
+        env:
+          AEGIS_STUCK_FILE: ${{ runner.temp }}/aegis-stuck.txt
         run: |
           python -m pip install pytest
           python -m pytest tests/ -q
+
+      - name: Name the stuck test
+        if: failure()
+        env:
+          AEGIS_STUCK_FILE: ${{ runner.temp }}/aegis-stuck.txt
+        run: python .github/scripts/show_stuck_test.py
 
       # macOS-only commands must degrade with a message off-mac, never crash
       - name: macOS-only commands degrade cleanly (non-macOS)
